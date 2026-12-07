@@ -1,0 +1,31 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Номер версии, например 0.7.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Install vpk
+        run: dotnet tool install -g vpk --version 1.2.161
+      - name: Publish
+        run: dotnet publish Widgets.csproj -c Release -r win-x64 --self-contained -p:Version=${{ inputs.version }} -o publish
+      - name: Download previous releases
+        continue-on-error: true
+        run: vpk download github --repoUrl https://github.com/${{ github.repository }} --token ${{ secrets.GITHUB_TOKEN }}
+      - name: Pack
+        run: vpk pack --packId Widgets --packTitle Widgets --packVersion ${{ inputs.version }} --packDir publish --mainExe Widgets.exe --icon app.ico
+      - name: Upload to GitHub Releases
+        run: vpk upload github --repoUrl https://github.com/${{ github.repository }} --publish --releaseName "Widgets ${{ inputs.version }}" --tag v${{ inputs.version }} --token ${{ secrets.GITHUB_TOKEN }}
