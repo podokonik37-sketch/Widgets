@@ -59,6 +59,25 @@ static class Program
             ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown
         };
 
+        // Виджеты создаются до app.Run(), а без этого await в них продолжается не в потоке интерфейса:
+        // погода и курсы падали с "Вызывающий поток не может получить доступ к данному объекту".
+        SynchronizationContext.SetSynchronizationContext(
+            new System.Windows.Threading.DispatcherSynchronizationContext(System.Windows.Threading.Dispatcher.CurrentDispatcher));
+
+        // Любой сбой пишем в журнал (%AppData%\Widgets\log.txt), чтобы знать причину.
+        // Ошибки интерфейса не закрывают приложение: виджеты продолжают работать.
+        app.DispatcherUnhandledException += (_, e) =>
+        {
+            Log.Once("Сбой интерфейса: " + e.Exception);
+            e.Handled = true;
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Once("Аварийное закрытие: " + e.ExceptionObject);
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            Log.Once("Сбой в фоне: " + e.Exception);
+            e.SetObserved();
+        };
+
         var settings = AppSettings.Load();
         var manager = new WidgetManager(settings);
         SystemEvents.UserPreferenceChanged += (_, e) =>
