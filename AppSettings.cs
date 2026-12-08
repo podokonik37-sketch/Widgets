@@ -17,6 +17,38 @@ public class WidgetConfig
     public Dictionary<string, string> Data { get; set; } = new();   // свои данные виджета (заметки, задачи, дата)
 }
 
+// Набор оформления, который можно сохранить под именем и потом применить одним нажатием.
+public class StylePreset
+{
+    public string Name { get; set; } = "";
+    public double Corner { get; set; } = 22;
+    public int Blur { get; set; } = 6;
+    public bool Dark { get; set; }
+    public double Scale { get; set; } = 1.0;
+    public double BorderWidth { get; set; } = 1.0;
+    public double BorderAlpha { get; set; } = 0.44;
+    public string Font { get; set; } = "Segoe UI";
+
+    public static StylePreset From(AppSettings s) => new()
+    {
+        Corner = s.Corner, Blur = s.Blur, Dark = s.Dark, Scale = s.Scale,
+        BorderWidth = s.BorderWidth, BorderAlpha = s.BorderAlpha, Font = s.Font
+    };
+
+    public void ApplyTo(AppSettings s)
+    {
+        s.Corner = Corner; s.Blur = Blur; s.Dark = Dark; s.Scale = Scale;
+        s.BorderWidth = BorderWidth; s.BorderAlpha = BorderAlpha; s.Font = Font;
+    }
+
+    public static readonly StylePreset[] BuiltIn =
+    {
+        new() { Name = "Стекло", Corner = 22, Blur = 6, Dark = false, Scale = 1.0, BorderWidth = 1, BorderAlpha = 0.44, Font = "Segoe UI" },
+        new() { Name = "Графит", Corner = 14, Blur = 8, Dark = true, Scale = 1.0, BorderWidth = 1, BorderAlpha = 0.25, Font = "Bahnschrift" },
+        new() { Name = "Мягкий", Corner = 36, Blur = 10, Dark = false, Scale = 1.1, BorderWidth = 0, BorderAlpha = 0.44, Font = "Calibri" },
+    };
+}
+
 public class AppSettings
 {
     public int Blur { get; set; } = 6;              // сила размытия фона, 0..12
@@ -26,6 +58,11 @@ public class AppSettings
     public int Ver { get; set; }                    // версия формата настроек
     public bool Dark { get; set; }                  // тёмное стекло вместо светлого
     public bool FirstRunDone { get; set; }
+    public double Scale { get; set; } = 1.0;        // размер виджетов, 0.7..1.6
+    public double BorderWidth { get; set; } = 1.0;  // толщина рамки, 0..4
+    public double BorderAlpha { get; set; } = 0.44; // яркость рамки, 0.1..1
+    public string Font { get; set; } = "Segoe UI";  // шрифт виджетов
+    public List<StylePreset> Styles { get; set; } = new();   // свои сохранённые стили
     public Dictionary<string, WidgetConfig> Widgets { get; set; } = new();
 
     public WidgetConfig Get(string id)

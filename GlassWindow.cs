@@ -32,6 +32,7 @@ public abstract class GlassWindow : Window
     BackdropFrame? _pending;
     public bool HasBackdrop => _hasBackdrop;
     UIElement? _body;
+    readonly double _baseW, _baseH;            // размер виджета при масштабе 100 %
 
     // Менеджер просит обновить фон, когда виджет двигают.
     public event Action<GlassWindow>? Moved;
@@ -53,6 +54,8 @@ public abstract class GlassWindow : Window
     {
         Settings = settings;
         Cfg = settings.Get(id);
+        _baseW = width;
+        _baseH = height;
 
         AllowsTransparency = true;
         WindowStyle = WindowStyle.None;
@@ -147,6 +150,25 @@ public abstract class GlassWindow : Window
     // Применяет скругление и цвет из настроек. Можно вызывать в любой момент.
     public void ApplyStyle()
     {
+        // размер: окно и всё его содержимое растягиваются вместе
+        double k = Math.Clamp(Settings.Scale <= 0 ? 1 : Settings.Scale, 0.5, 2.5);
+        bool resized = Math.Abs(Width - _baseW * k) > 0.5 || Math.Abs(Height - _baseH * k) > 0.5;
+        Width = _baseW * k;
+        Height = _baseH * k;
+        _root.LayoutTransform = Math.Abs(k - 1) < 0.001 ? Transform.Identity : new ScaleTransform(k, k);
+
+        // шрифт наследуют все тексты внутри окна
+        if (!string.IsNullOrWhiteSpace(Settings.Font))
+        {
+            try { FontFamily = new FontFamily(Settings.Font); } catch { }
+        }
+
+        // рамка
+        _tint.BorderThickness = new Thickness(Math.Clamp(Settings.BorderWidth, 0, 6));
+        _tint.BorderBrush = new SolidColorBrush(Color.FromArgb((byte)Math.Clamp(Settings.BorderAlpha * 255, 0, 255), 255, 255, 255));
+
+        if (resized) Moved?.Invoke(this); // размер изменился, фон надо снять заново
+
         var radius = new CornerRadius(Settings.Corner);
         _bg.CornerRadius = radius;
         _tint.CornerRadius = radius;

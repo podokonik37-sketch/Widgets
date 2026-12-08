@@ -221,7 +221,7 @@ public sealed class CatalogWindow : Window
     }
 
     // Подпись, значение справа и ползунок на всю ширину.
-    static UIElement SliderRow(string label, double min, double max, double val, bool snap, Func<double, string> fmt, Action<double> changed, Action completed)
+    static UIElement SliderRow(string label, double min, double max, double val, double step, Func<double, string> fmt, Action<double> changed, Action completed)
     {
         var head = new Grid();
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -232,7 +232,7 @@ public sealed class CatalogWindow : Window
         head.Children.Add(value);
 
         var sl = new Slider { Minimum = min, Maximum = max, Value = val, Margin = new Thickness(0, 8, 0, 0) };
-        if (snap) { sl.IsSnapToTickEnabled = true; sl.TickFrequency = 1; }
+        if (step > 0) { sl.IsSnapToTickEnabled = true; sl.TickFrequency = step; }
         sl.ValueChanged += (_, _) => { value.Text = fmt(sl.Value); changed(sl.Value); };
         sl.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => completed()));
 
@@ -543,62 +543,221 @@ public sealed class CatalogWindow : Window
         UpdateCount();
 
         // ---- вкладка "Оформление" ----
-        pageLook.Children.Add(Card(SliderRow("Размытие", 0, 12, s.Blur, true, v => ((int)v).ToString(),
-            v => { s.Blur = (int)v; m.RefreshAll(true); }, () => s.Save())));
-        pageLook.Children.Add(Card(SliderRow("Скругление углов", 0, 36, s.Corner, false, v => ((int)v).ToString(),
-            v => { s.Corner = v; m.RestyleAll(); }, () => s.Save())));
-        pageLook.Children.Add(Card(SwitchRow("Тёмное стекло", "Тёмная подложка вместо светлой.", s.Dark,
-            on => { s.Dark = on; m.RestyleAll(); s.Save(); })));
+        string[] fonts = { "Segoe UI", "Bahnschrift", "Calibri", "Verdana", "Georgia", "Consolas", "Trebuchet MS" };
 
-        // частота фона: набор "чипов"
-        var opts = new (string Name, int Ms)[] { ("Выкл", 0), ("1", 1000), ("2", 500), ("5", 200), ("15", 66), ("30", 33), ("60", 16) };
-        int cur = Array.FindIndex(opts, o => o.Ms == s.RefreshMs);
-        if (cur < 0) cur = 4;
-        var chips = new List<Border>();
-        var chipPanel = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
-        void Pick(int i)
+        void ApplyPreset(StylePreset p)
         {
-            for (int k = 0; k < chips.Count; k++)
-            {
-                chips[k].Background = k == i ? ChipOn : ChipOff;
-                ((TextBlock)chips[k].Child).Foreground = k == i ? ChipOnText : Brushes.White;
-            }
+            p.ApplyTo(s);
+            m.ApplyRefreshInterval();
+            m.RestyleAll();
+            m.RefreshAll(true);
+            s.Save();
+            BuildLook();   // ползунки и переключатели показывают новые значения
         }
-        for (int i = 0; i < opts.Length; i++)
+
+        Border StyleChip(StylePreset p, bool deletable)
         {
-            int idx = i;
-            var label = T(opts[i].Name, 14, Brushes.White, true);
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(T(p.Name, 14, Brushes.White, true));
+            if (deletable)
+            {
+                var x = T("×", 17, Muted);
+                x.Margin = new Thickness(9, -2, 0, 0);
+                x.Cursor = Cursors.Hand;
+                x.MouseLeftButtonUp += (_, e) => { e.Handled = true; s.Styles.Remove(p); s.Save(); BuildLook(); };
+                row.Children.Add(x);
+            }
             var chip = new Border
             {
+                Background = ChipOff,
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(14, 7, 14, 7),
                 Margin = new Thickness(0, 0, 8, 8),
                 Cursor = Cursors.Hand,
-                Child = label
+                Child = row
             };
-            chip.MouseLeftButtonUp += (_, _) =>
-            {
-                Pick(idx);
-                s.RefreshMs = opts[idx].Ms;
-                m.ApplyRefreshInterval();
-                s.Save();
-            };
-            chips.Add(chip);
-            chipPanel.Children.Add(chip);
+            chip.MouseLeftButtonUp += (_, _) => ApplyPreset(p);
+            return chip;
         }
-        Pick(cur);
-        var rateBox = new StackPanel();
-        rateBox.Children.Add(T("Частота фона", 15, null, true));
-        var rateDesc = T("Кадров в секунду. Чем больше, тем плавнее стекло, но выше нагрузка.", 12, Muted);
-        rateDesc.TextWrapping = TextWrapping.Wrap;
-        rateDesc.Margin = new Thickness(0, 2, 0, 0);
-        rateBox.Children.Add(rateDesc);
-        rateBox.Children.Add(chipPanel);
-        pageLook.Children.Add(Card(rateBox));
 
-        pageLook.Children.Add(Card(SwitchRow("Видны на скриншотах",
-            "Виджеты попадают в скриншоты и запись экрана (немного медленнее).", s.ShowInScreenshots,
-            on => { s.ShowInScreenshots = on; m.ApplyRefreshInterval(); s.Save(); })));
+        void BuildLook()
+        {
+            pageLook.Children.Clear();
+
+            // стили: готовые и свои
+            var stylePanel = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+            foreach (var p in StylePreset.BuiltIn) stylePanel.Children.Add(StyleChip(p, false));
+            foreach (var p in s.Styles) stylePanel.Children.Add(StyleChip(p, true));
+
+            var nameBox = new TextBox
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Foreground = Brushes.White,
+                CaretBrush = Brushes.White,
+                FontSize = 14,
+                Padding = new Thickness(0),
+                MaxLength = 24,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            var nameHint = T("Название нового стиля", 14, Muted);
+            nameHint.IsHitTestVisible = false;
+            nameHint.VerticalAlignment = VerticalAlignment.Center;
+            nameBox.TextChanged += (_, _) => nameHint.Visibility = nameBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            var nameGrid = new Grid();
+            nameGrid.Children.Add(nameBox);
+            nameGrid.Children.Add(nameHint);
+            var nameBorder = new Border
+            {
+                Background = ChipOff,
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 7, 12, 7),
+                Child = nameGrid
+            };
+            var saveText = T("Сохранить текущий", 13, ChipOnText, true);
+            var save = new Border
+            {
+                Background = ChipOn,
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(14, 7, 14, 7),
+                Margin = new Thickness(10, 0, 0, 0),
+                Cursor = Cursors.Hand,
+                Child = saveText
+            };
+            save.MouseLeftButtonUp += (_, _) =>
+            {
+                var nm = nameBox.Text.Trim();
+                if (nm.Length == 0) nm = "Мой стиль " + (s.Styles.Count + 1);
+                var p = StylePreset.From(s);
+                p.Name = nm;
+                s.Styles.Add(p);
+                s.Save();
+                BuildLook();
+            };
+            var saveRow = new Grid { Margin = new Thickness(0, 4, 0, 0) };
+            saveRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            saveRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(save, 1);
+            saveRow.Children.Add(nameBorder);
+            saveRow.Children.Add(save);
+
+            var stylesBox = new StackPanel();
+            stylesBox.Children.Add(T("Стили", 15, null, true));
+            var stylesDesc = T("Готовые и твои. Нажми, чтобы применить. Свой стиль сохраняется из текущих настроек ниже.", 12, Muted);
+            stylesDesc.TextWrapping = TextWrapping.Wrap;
+            stylesDesc.Margin = new Thickness(0, 2, 0, 0);
+            stylesBox.Children.Add(stylesDesc);
+            stylesBox.Children.Add(stylePanel);
+            stylesBox.Children.Add(saveRow);
+            pageLook.Children.Add(Card(stylesBox));
+
+            // размеры и форма
+            pageLook.Children.Add(Card(SliderRow("Размер", 0.7, 1.6, s.Scale, 0.05, v => Math.Round(v * 100) + "%",
+                v => { s.Scale = v; m.RestyleAll(); }, () => s.Save())));
+            pageLook.Children.Add(Card(SliderRow("Размытие", 0, 12, s.Blur, 1, v => ((int)v).ToString(),
+                v => { s.Blur = (int)v; m.RefreshAll(true); }, () => s.Save())));
+            pageLook.Children.Add(Card(SliderRow("Скругление углов", 0, 36, s.Corner, 0, v => ((int)v).ToString(),
+                v => { s.Corner = v; m.RestyleAll(); }, () => s.Save())));
+            pageLook.Children.Add(Card(SliderRow("Толщина рамки", 0, 4, s.BorderWidth, 0.5, v => v.ToString("0.#"),
+                v => { s.BorderWidth = v; m.RestyleAll(); }, () => s.Save())));
+            pageLook.Children.Add(Card(SliderRow("Яркость рамки", 0.1, 1, s.BorderAlpha, 0.05, v => Math.Round(v * 100) + "%",
+                v => { s.BorderAlpha = v; m.RestyleAll(); }, () => s.Save())));
+
+            // шрифт: каждая кнопка написана своим шрифтом
+            var fontChips = new List<Border>();
+            var fontPanel = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+            void PickFont()
+            {
+                for (int k = 0; k < fontChips.Count; k++)
+                {
+                    bool on2 = string.Equals(fonts[k], s.Font, StringComparison.OrdinalIgnoreCase);
+                    fontChips[k].Background = on2 ? ChipOn : ChipOff;
+                    ((TextBlock)fontChips[k].Child).Foreground = on2 ? ChipOnText : Brushes.White;
+                }
+            }
+            for (int i = 0; i < fonts.Length; i++)
+            {
+                int fi = i;
+                var ft = T(fonts[i], 14, Brushes.White, true);
+                try { ft.FontFamily = new FontFamily(fonts[i]); } catch { }
+                var fchip = new Border
+                {
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(14, 7, 14, 7),
+                    Margin = new Thickness(0, 0, 8, 8),
+                    Cursor = Cursors.Hand,
+                    Child = ft
+                };
+                fchip.MouseLeftButtonUp += (_, _) =>
+                {
+                    s.Font = fonts[fi];
+                    m.RestyleAll();
+                    s.Save();
+                    PickFont();
+                };
+                fontChips.Add(fchip);
+                fontPanel.Children.Add(fchip);
+            }
+            PickFont();
+            var fontBox = new StackPanel();
+            fontBox.Children.Add(T("Шрифт", 15, null, true));
+            fontBox.Children.Add(fontPanel);
+            pageLook.Children.Add(Card(fontBox));
+
+            pageLook.Children.Add(Card(SwitchRow("Тёмное стекло", "Тёмная подложка вместо светлой.", s.Dark,
+                on => { s.Dark = on; m.RestyleAll(); s.Save(); })));
+
+            // частота фона: набор "чипов"
+            var opts = new (string Name, int Ms)[] { ("Выкл", 0), ("1", 1000), ("2", 500), ("5", 200), ("15", 66), ("30", 33), ("60", 16) };
+            int cur = Array.FindIndex(opts, o => o.Ms == s.RefreshMs);
+            if (cur < 0) cur = 4;
+            var chips = new List<Border>();
+            var chipPanel = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+            void Pick(int i)
+            {
+                for (int k = 0; k < chips.Count; k++)
+                {
+                    chips[k].Background = k == i ? ChipOn : ChipOff;
+                    ((TextBlock)chips[k].Child).Foreground = k == i ? ChipOnText : Brushes.White;
+                }
+            }
+            for (int i = 0; i < opts.Length; i++)
+            {
+                int idx = i;
+                var label = T(opts[i].Name, 14, Brushes.White, true);
+                var chip = new Border
+                {
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(14, 7, 14, 7),
+                    Margin = new Thickness(0, 0, 8, 8),
+                    Cursor = Cursors.Hand,
+                    Child = label
+                };
+                chip.MouseLeftButtonUp += (_, _) =>
+                {
+                    Pick(idx);
+                    s.RefreshMs = opts[idx].Ms;
+                    m.ApplyRefreshInterval();
+                    s.Save();
+                };
+                chips.Add(chip);
+                chipPanel.Children.Add(chip);
+            }
+            Pick(cur);
+            var rateBox = new StackPanel();
+            rateBox.Children.Add(T("Частота фона", 15, null, true));
+            var rateDesc = T("Кадров в секунду. Чем больше, тем плавнее стекло, но выше нагрузка.", 12, Muted);
+            rateDesc.TextWrapping = TextWrapping.Wrap;
+            rateDesc.Margin = new Thickness(0, 2, 0, 0);
+            rateBox.Children.Add(rateDesc);
+            rateBox.Children.Add(chipPanel);
+            pageLook.Children.Add(Card(rateBox));
+
+            pageLook.Children.Add(Card(SwitchRow("Видны на скриншотах",
+                "Виджеты попадают в скриншоты и запись экрана (немного медленнее).", s.ShowInScreenshots,
+                on => { s.ShowInScreenshots = on; m.ApplyRefreshInterval(); s.Save(); })));
+        }
+        BuildLook();
 
         // ---- сборка окна ----
         var body = new StackPanel { Margin = new Thickness(24, 0, 24, 24) };
