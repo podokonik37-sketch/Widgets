@@ -1,15 +1,67 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 
 namespace Widgets;
 
-// Окно каталога: добавить/убрать виджет, настроить цвет и плотность стекла.
+// Переключатель в стиле современных настроек: бегунок плавно переезжает, включённый светится акцентным цветом.
+sealed class SwitchControl : Border
+{
+    static SolidColorBrush Fz(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
+    static readonly Brush OffBrush = Fz(Color.FromArgb(0x45, 255, 255, 255));
+    static readonly Brush OnBrush = Fz(Color.FromRgb(0x7C, 0x9C, 0xFF));
+
+    readonly Border _knob;
+    bool _on;
+
+    public event Action<bool>? Toggled;   // вызывается только когда человек нажал сам
+
+    public SwitchControl(bool on)
+    {
+        Width = 46;
+        Height = 26;
+        CornerRadius = new CornerRadius(13);
+        Cursor = Cursors.Hand;
+        VerticalAlignment = VerticalAlignment.Center;
+        _knob = new Border
+        {
+            Width = 20,
+            Height = 20,
+            CornerRadius = new CornerRadius(10),
+            Background = Brushes.White,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        Child = _knob;
+        Set(on, false);
+        MouseLeftButtonUp += (_, _) => { Set(!_on, true); Toggled?.Invoke(_on); };
+    }
+
+    public void Set(bool on, bool animate)
+    {
+        _on = on;
+        Background = on ? OnBrush : OffBrush;
+        var target = new Thickness(on ? 23 : 3, 0, 0, 0);
+        if (animate)
+            _knob.BeginAnimation(FrameworkElement.MarginProperty, new ThicknessAnimation(target, TimeSpan.FromMilliseconds(130)));
+        else
+        {
+            _knob.BeginAnimation(FrameworkElement.MarginProperty, null);
+            _knob.Margin = target;
+        }
+    }
+}
+
+// Окно каталога: две вкладки, "Виджеты" (включить и покрасить) и "Оформление" (общий стиль стекла).
 public sealed class CatalogWindow : Window
 {
     static CatalogWindow? _inst;
@@ -24,7 +76,108 @@ public sealed class CatalogWindow : Window
         }
     }
 
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
     static readonly string[] Swatches = { "#7C9CFF", "#5DDBB0", "#FF8FAB", "#FFC15E", "#B28CFF", "#FF7A59" };
+
+    static SolidColorBrush Br(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
+    static readonly Brush BgWin = Br(Color.FromRgb(0x12, 0x14, 0x1D));
+    static readonly Brush CardBg = Br(Color.FromRgb(0x1B, 0x1E, 0x2B));
+    static readonly Brush CardEdge = Br(Color.FromArgb(0x22, 255, 255, 255));
+    static readonly Brush Muted = Br(Color.FromRgb(0x9A, 0xA1, 0xB9));
+    static readonly Brush Active = Br(Color.FromRgb(0x2B, 0x30, 0x47));
+    static readonly Brush ChipOff = Br(Color.FromArgb(0x1E, 255, 255, 255));
+    static readonly Brush ChipOn = Br(Color.FromRgb(0x7C, 0x9C, 0xFF));
+    static readonly Brush ChipOnText = Br(Color.FromRgb(0x12, 0x14, 0x1D));
+
+    // Современный вид ползунка и полосы прокрутки вместо стандартных из Windows 95.
+    const string StylesXaml = """
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Style TargetType="Slider">
+    <Setter Property="Height" Value="24"/>
+    <Setter Property="Focusable" Value="True"/>
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Slider">
+          <Grid Background="Transparent">
+            <Border Height="4" CornerRadius="2" Background="#33FFFFFF" VerticalAlignment="Center"/>
+            <Track x:Name="PART_Track">
+              <Track.DecreaseRepeatButton>
+                <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
+                  <RepeatButton.Template>
+                    <ControlTemplate TargetType="RepeatButton">
+                      <Border Height="4" CornerRadius="2" Background="#7C9CFF" VerticalAlignment="Center"/>
+                    </ControlTemplate>
+                  </RepeatButton.Template>
+                </RepeatButton>
+              </Track.DecreaseRepeatButton>
+              <Track.IncreaseRepeatButton>
+                <RepeatButton Command="Slider.IncreaseLarge" Focusable="False">
+                  <RepeatButton.Template>
+                    <ControlTemplate TargetType="RepeatButton">
+                      <Border Height="24" Background="Transparent"/>
+                    </ControlTemplate>
+                  </RepeatButton.Template>
+                </RepeatButton>
+              </Track.IncreaseRepeatButton>
+              <Track.Thumb>
+                <Thumb Width="20" Height="20" Focusable="False">
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Border Width="20" Height="20" CornerRadius="10" Background="White"/>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style TargetType="ScrollBar">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Width" Value="10"/>
+    <Setter Property="MinWidth" Value="10"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ScrollBar">
+          <Grid Background="Transparent">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+              <Track.DecreaseRepeatButton>
+                <RepeatButton Command="ScrollBar.PageUpCommand" Focusable="False">
+                  <RepeatButton.Template>
+                    <ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate>
+                  </RepeatButton.Template>
+                </RepeatButton>
+              </Track.DecreaseRepeatButton>
+              <Track.IncreaseRepeatButton>
+                <RepeatButton Command="ScrollBar.PageDownCommand" Focusable="False">
+                  <RepeatButton.Template>
+                    <ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate>
+                  </RepeatButton.Template>
+                </RepeatButton>
+              </Track.IncreaseRepeatButton>
+              <Track.Thumb>
+                <Thumb Focusable="False">
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Border CornerRadius="4" Background="#55FFFFFF" Margin="2,0"/>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+</ResourceDictionary>
+""";
 
     static TextBlock T(string text, double size, Brush? fg = null, bool medium = false)
     {
@@ -33,159 +186,374 @@ public sealed class CatalogWindow : Window
         return t;
     }
 
+    static Border Card(UIElement child, double bottom = 10) => new Border
+    {
+        Background = CardBg,
+        BorderBrush = CardEdge,
+        BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(16),
+        Padding = new Thickness(16),
+        Margin = new Thickness(0, 0, 0, bottom),
+        Child = child
+    };
+
+    // Строка "заголовок и пояснение слева, переключатель справа".
+    static UIElement SwitchRow(string title, string? desc, bool on, Action<bool> changed)
+    {
+        var g = new Grid();
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+        texts.Children.Add(T(title, 15, null, true));
+        if (desc != null)
+        {
+            var d = T(desc, 12, Muted);
+            d.TextWrapping = TextWrapping.Wrap;
+            d.Margin = new Thickness(0, 2, 0, 0);
+            texts.Children.Add(d);
+        }
+        var sw = new SwitchControl(on);
+        sw.Toggled += changed;
+        Grid.SetColumn(sw, 1);
+        g.Children.Add(texts);
+        g.Children.Add(sw);
+        return g;
+    }
+
+    // Подпись, значение справа и ползунок на всю ширину.
+    static UIElement SliderRow(string label, double min, double max, double val, bool snap, Func<double, string> fmt, Action<double> changed, Action completed)
+    {
+        var head = new Grid();
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var value = T(fmt(val), 14, Muted);
+        Grid.SetColumn(value, 1);
+        head.Children.Add(T(label, 15, null, true));
+        head.Children.Add(value);
+
+        var sl = new Slider { Minimum = min, Maximum = max, Value = val, Margin = new Thickness(0, 8, 0, 0) };
+        if (snap) { sl.IsSnapToTickEnabled = true; sl.TickFrequency = 1; }
+        sl.ValueChanged += (_, _) => { value.Text = fmt(sl.Value); changed(sl.Value); };
+        sl.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => completed()));
+
+        var p = new StackPanel();
+        p.Children.Add(head);
+        p.Children.Add(sl);
+        return p;
+    }
+
     CatalogWindow(AppSettings s, WidgetManager m)
     {
         Title = "Каталог виджетов";
-        Width = 480;
-        Height = 640;
-        Background = new SolidColorBrush(Color.FromRgb(0x1B, 0x1E, 0x2E));
+        Width = 560;
+        Height = 720;
+        MinWidth = 440;
+        MinHeight = 480;
+        Background = BgWin;
         Foreground = Brushes.White;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
+
+        try { Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Parse(StylesXaml)); }
+        catch (Exception ex) { Log.Once("Не удалось применить стиль каталога: " + ex.Message); }
+
+        // Тёмная рамка окна под цвет фона (на старых Windows просто не сработает).
+        SourceInitialized += (_, _) =>
+        {
+            try
+            {
+                var h = new WindowInteropHelper(this).Handle;
+                int on = 1, cap = 0x001D1412, txt = 0x00FFFFFF;
+                DwmSetWindowAttribute(h, 20, ref on, 4);
+                DwmSetWindowAttribute(h, 19, ref on, 4);
+                DwmSetWindowAttribute(h, 35, ref cap, 4);
+                DwmSetWindowAttribute(h, 36, ref txt, 4);
+            }
+            catch { }
+        };
 
         var refreshers = new List<Action>();
-        var root = new StackPanel { Margin = new Thickness(18) };
 
-        root.Children.Add(T("Виджеты для рабочего стола", 22, null, true));
-        root.Children.Add(T("Добавь виджет, а размытие, скругление и цвет настрой под себя.", 13, Ui.Sub));
+        // ---- шапка и вкладки ----
+        var header = new StackPanel { Margin = new Thickness(24, 20, 24, 0) };
+        header.Children.Add(T("Виджеты", 28, null, true));
+        var sub = T("Включай нужные и настраивай стекло под себя.", 13, Muted);
+        sub.Margin = new Thickness(0, 2, 0, 0);
+        header.Children.Add(sub);
 
-        // общий стиль стекла
-        WrapPanel Row(string label, FrameworkElement sl)
+        Border Tab(string text)
         {
-            var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
-            var lab = T(label, 13);
-            lab.Width = 150;
-            lab.VerticalAlignment = VerticalAlignment.Center;
-            row.Children.Add(lab);
-            row.Children.Add(sl);
-            return row;
+            var t = T(text, 14, Muted, true);
+            t.HorizontalAlignment = HorizontalAlignment.Center;
+            return new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(0, 8, 0, 8), Cursor = Cursors.Hand, Child = t };
         }
-        var blur = new Slider { Minimum = 0, Maximum = 12, Value = s.Blur, Width = 200, IsSnapToTickEnabled = true, TickFrequency = 1 };
-        blur.ValueChanged += (_, _) => { s.Blur = (int)blur.Value; m.RefreshAll(true); };
-        var corner = new Slider { Minimum = 0, Maximum = 36, Value = s.Corner, Width = 200 };
-        corner.ValueChanged += (_, _) => { s.Corner = corner.Value; m.RestyleAll(); };
-        foreach (var sl in new[] { blur, corner })
-            sl.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => s.Save()));
-        var dark = new CheckBox { Content = "Тёмное стекло", IsChecked = s.Dark, Foreground = Brushes.White, Margin = new Thickness(0, 8, 0, 14) };
-        RoutedEventHandler onDark = (_, _) => { s.Dark = dark.IsChecked == true; m.RestyleAll(); s.Save(); };
-        dark.Checked += onDark;
-        dark.Unchecked += onDark;
-        root.Children.Add(Row("Размытие", blur));
-        root.Children.Add(Row("Скругление углов", corner));
-
-        var opts = new (string Name, int Ms)[] { ("Не обновлять", 0), ("Раз в секунду", 1000), ("2 раза в секунду", 500), ("5 раз в секунду", 200), ("15 раз в секунду", 66), ("30 раз в секунду", 33), ("60 раз в секунду", 16) };
-        var refreshBox = new ComboBox { Width = 200 };
-        foreach (var o in opts) refreshBox.Items.Add(o.Name);
-        int idx = Array.FindIndex(opts, o => o.Ms == s.RefreshMs);
-        refreshBox.SelectedIndex = idx < 0 ? 4 : idx;
-        refreshBox.SelectionChanged += (_, _) =>
+        var tabW = Tab("Виджеты");
+        var tabL = Tab("Оформление");
+        var tabGrid = new Grid();
+        tabGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        tabGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(tabL, 1);
+        tabGrid.Children.Add(tabW);
+        tabGrid.Children.Add(tabL);
+        var tabBar = new Border
         {
-            if (refreshBox.SelectedIndex < 0) return;
-            s.RefreshMs = opts[refreshBox.SelectedIndex].Ms;
-            m.ApplyRefreshInterval();
-            s.Save();
+            Background = CardBg,
+            CornerRadius = new CornerRadius(13),
+            Padding = new Thickness(3),
+            Margin = new Thickness(24, 16, 24, 14),
+            Child = tabGrid
         };
-        root.Children.Add(Row("Частота фона", refreshBox));
 
-        var shots = new CheckBox
+        var pageWidgets = new StackPanel();
+        var pageLook = new StackPanel { Visibility = Visibility.Collapsed };
+
+        void Select(bool widgets)
         {
-            Content = new TextBlock { Text = "Виджеты видны на скриншотах и записи экрана (немного медленнее)", TextWrapping = TextWrapping.Wrap, MaxWidth = 380, Foreground = Brushes.White },
-            IsChecked = s.ShowInScreenshots,
-            Margin = new Thickness(0, 8, 0, 0)
-        };
-        RoutedEventHandler onShots = (_, _) => { s.ShowInScreenshots = shots.IsChecked == true; m.ApplyRefreshInterval(); s.Save(); };
-        shots.Checked += onShots;
-        shots.Unchecked += onShots;
-        root.Children.Add(shots);
-        root.Children.Add(dark);
+            pageWidgets.Visibility = widgets ? Visibility.Visible : Visibility.Collapsed;
+            pageLook.Visibility = widgets ? Visibility.Collapsed : Visibility.Visible;
+            tabW.Background = widgets ? Active : Brushes.Transparent;
+            tabL.Background = widgets ? Brushes.Transparent : Active;
+            ((TextBlock)tabW.Child).Foreground = widgets ? Brushes.White : Muted;
+            ((TextBlock)tabL.Child).Foreground = widgets ? Muted : Brushes.White;
+        }
+        tabW.MouseLeftButtonUp += (_, _) => Select(true);
+        tabL.MouseLeftButtonUp += (_, _) => Select(false);
+        Select(true);
 
+        // ---- вкладка "Виджеты" ----
+        int n = 0;
         foreach (var w in WidgetManager.All)
         {
             var info = w;
             var cfg = s.Get(info.Id);
+            var accent = (Color)ColorConverter.ConvertFromString(Swatches[n++ % Swatches.Length]);
 
-            var btn = new Button { Padding = new Thickness(14, 6, 14, 6), MinWidth = 90, VerticalAlignment = VerticalAlignment.Center };
-            Action upd = () => btn.Content = m.IsOpen(info.Id) ? "Убрать" : "Добавить";
-            upd();
-            refreshers.Add(upd);
-            btn.Click += (_, _) => { if (m.IsOpen(info.Id)) m.Hide(info.Id); else m.Show(info); };
+            var badge = new Border
+            {
+                Width = 44,
+                Height = 44,
+                CornerRadius = new CornerRadius(13),
+                Background = Br(Color.FromArgb(0x33, accent.R, accent.G, accent.B)),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = info.Title.Substring(0, 1).ToUpperInvariant(),
+                    FontSize = 19,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = Br(accent),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
 
-            var names = new StackPanel();
-            names.Children.Add(T(info.Title, 15, null, true));
-            names.Children.Add(T(info.Description, 12, Ui.Sub));
+            var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 10, 0) };
+            texts.Children.Add(T(info.Title, 15, null, true));
+            var desc = T(info.Description, 12, Muted);
+            desc.TextWrapping = TextWrapping.Wrap;
+            desc.Margin = new Thickness(0, 2, 0, 0);
+            texts.Children.Add(desc);
+
+            // чип "Цвет": точка текущего цвета, по нажатию раскрывает настройки
+            var dot = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+            var chipRow = new StackPanel { Orientation = Orientation.Horizontal };
+            chipRow.Children.Add(dot);
+            chipRow.Children.Add(T("Цвет", 12, Brushes.White, true));
+            var colorChip = new Border
+            {
+                Background = ChipOff,
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(10, 5, 10, 5),
+                Margin = new Thickness(0, 0, 12, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand,
+                Child = chipRow
+            };
+
+            var sw = new SwitchControl(m.IsOpen(info.Id));
+            sw.Toggled += on => { if (on) m.Show(info); else m.Hide(info.Id); };
+            refreshers.Add(() => sw.Set(m.IsOpen(info.Id), true));
 
             var top = new Grid();
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            Grid.SetColumn(btn, 1);
-            top.Children.Add(names);
-            top.Children.Add(btn);
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(texts, 1);
+            Grid.SetColumn(colorChip, 2);
+            Grid.SetColumn(sw, 3);
+            top.Children.Add(badge);
+            top.Children.Add(texts);
+            top.Children.Add(colorChip);
+            top.Children.Add(sw);
 
-            // цвет по желанию
-            var use = new CheckBox
+            // раскрывающаяся панель цвета
+            var swatchRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
+            var dots = new List<(Border Ring, string Hex)>();
+            var resetText = T("Без цвета", 12, Brushes.White, true);
+            var reset = new Border
             {
-                Content = "Свой цвет",
-                IsChecked = cfg.UseColor,
-                Foreground = Brushes.White,
-                VerticalAlignment = VerticalAlignment.Center
+                CornerRadius = new CornerRadius(13),
+                Padding = new Thickness(12, 0, 12, 0),
+                Height = 26,
+                Margin = new Thickness(0, 0, 10, 8),
+                Cursor = Cursors.Hand,
+                Child = resetText
             };
-            RoutedEventHandler onUse = (_, _) =>
+            resetText.VerticalAlignment = VerticalAlignment.Center;
+
+            void Mark()
             {
-                cfg.UseColor = use.IsChecked == true;
+                foreach (var d in dots)
+                    d.Ring.BorderBrush = cfg.UseColor && string.Equals(cfg.Color, d.Hex, StringComparison.OrdinalIgnoreCase) ? Brushes.White : Brushes.Transparent;
+                reset.Background = cfg.UseColor ? ChipOff : Active;
+                dot.Background = cfg.UseColor
+                    ? Br((Color)ColorConverter.ConvertFromString(cfg.Color))
+                    : Br(Color.FromArgb(0x55, 255, 255, 255));
+            }
+
+            reset.MouseLeftButtonUp += (_, _) =>
+            {
+                cfg.UseColor = false;
                 m.Restyle(info.Id);
                 s.Save();
+                Mark();
             };
-            use.Checked += onUse;
-            use.Unchecked += onUse;
+            swatchRow.Children.Add(reset);
 
-            var colorRow = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
-            colorRow.Children.Add(use);
             foreach (var hex in Swatches)
             {
                 var color = (Color)ColorConverter.ConvertFromString(hex);
-                var dot = new Border
+                var ring = new Border
                 {
-                    Width = 22,
-                    Height = 22,
-                    CornerRadius = new CornerRadius(11),
-                    Background = new SolidColorBrush(color),
-                    Margin = new Thickness(8, 0, 0, 0),
+                    Width = 28,
+                    Height = 28,
+                    CornerRadius = new CornerRadius(14),
+                    BorderThickness = new Thickness(2),
+                    BorderBrush = Brushes.Transparent,
+                    Margin = new Thickness(0, 0, 8, 8),
                     Cursor = Cursors.Hand,
-                    ToolTip = hex
+                    ToolTip = hex,
+                    Padding = new Thickness(2),
+                    Child = new Border { CornerRadius = new CornerRadius(11), Background = Br(color) }
                 };
-                dot.MouseLeftButtonUp += (_, _) =>
+                var hx = hex;
+                ring.MouseLeftButtonUp += (_, _) =>
                 {
-                    cfg.Color = hex;
+                    cfg.Color = hx;
                     cfg.UseColor = true;
-                    use.IsChecked = true;
                     m.Restyle(info.Id);
                     s.Save();
+                    Mark();
                 };
-                colorRow.Children.Add(dot);
+                dots.Add((ring, hex));
+                swatchRow.Children.Add(ring);
             }
 
-            var str = new Slider { Minimum = 0.1, Maximum = 0.8, Value = cfg.Strength, Width = 90, Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = "Насыщенность цвета" };
-            str.ValueChanged += (_, _) => { cfg.Strength = str.Value; m.Restyle(info.Id); };
-            str.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => s.Save()));
-            colorRow.Children.Add(str);
+            var strength = new Slider { Minimum = 0.1, Maximum = 0.8, Value = cfg.Strength, Margin = new Thickness(0, 4, 0, 0) };
+            strength.ValueChanged += (_, _) => { cfg.Strength = strength.Value; m.Restyle(info.Id); };
+            strength.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => s.Save()));
+
+            var panel = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 14, 0, 0) };
+            panel.Children.Add(swatchRow);
+            panel.Children.Add(T("Насыщенность цвета", 12, Muted));
+            panel.Children.Add(strength);
+
+            colorChip.MouseLeftButtonUp += (_, _) =>
+                panel.Visibility = panel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+            Mark();
 
             var stack = new StackPanel();
             stack.Children.Add(top);
-            stack.Children.Add(colorRow);
-
-            root.Children.Add(new Border
-            {
-                Background = new SolidColorBrush(Color.FromRgb(0x26, 0x2A, 0x3F)),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(14),
-                Margin = new Thickness(0, 0, 0, 10),
-                Child = stack
-            });
+            stack.Children.Add(panel);
+            pageWidgets.Children.Add(Card(stack));
         }
 
-        var ver = Assembly.GetExecutingAssembly().GetName().Version;
-        root.Children.Add(T("Версия " + (ver != null ? ver.ToString(3) : "?"), 11, Ui.Sub));
+        // ---- вкладка "Оформление" ----
+        pageLook.Children.Add(Card(SliderRow("Размытие", 0, 12, s.Blur, true, v => ((int)v).ToString(),
+            v => { s.Blur = (int)v; m.RefreshAll(true); }, () => s.Save())));
+        pageLook.Children.Add(Card(SliderRow("Скругление углов", 0, 36, s.Corner, false, v => ((int)v).ToString(),
+            v => { s.Corner = v; m.RestyleAll(); }, () => s.Save())));
+        pageLook.Children.Add(Card(SwitchRow("Тёмное стекло", "Тёмная подложка вместо светлой.", s.Dark,
+            on => { s.Dark = on; m.RestyleAll(); s.Save(); })));
 
-        Content = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = root };
+        // частота фона: набор "чипов"
+        var opts = new (string Name, int Ms)[] { ("Выкл", 0), ("1", 1000), ("2", 500), ("5", 200), ("15", 66), ("30", 33), ("60", 16) };
+        int cur = Array.FindIndex(opts, o => o.Ms == s.RefreshMs);
+        if (cur < 0) cur = 4;
+        var chips = new List<Border>();
+        var chipPanel = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+        void Pick(int i)
+        {
+            for (int k = 0; k < chips.Count; k++)
+            {
+                chips[k].Background = k == i ? ChipOn : ChipOff;
+                ((TextBlock)chips[k].Child).Foreground = k == i ? ChipOnText : Brushes.White;
+            }
+        }
+        for (int i = 0; i < opts.Length; i++)
+        {
+            int idx = i;
+            var label = T(opts[i].Name, 14, Brushes.White, true);
+            var chip = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(14, 7, 14, 7),
+                Margin = new Thickness(0, 0, 8, 8),
+                Cursor = Cursors.Hand,
+                Child = label
+            };
+            chip.MouseLeftButtonUp += (_, _) =>
+            {
+                Pick(idx);
+                s.RefreshMs = opts[idx].Ms;
+                m.ApplyRefreshInterval();
+                s.Save();
+            };
+            chips.Add(chip);
+            chipPanel.Children.Add(chip);
+        }
+        Pick(cur);
+        var rateBox = new StackPanel();
+        rateBox.Children.Add(T("Частота фона", 15, null, true));
+        var rateDesc = T("Кадров в секунду. Чем больше, тем плавнее стекло, но выше нагрузка.", 12, Muted);
+        rateDesc.TextWrapping = TextWrapping.Wrap;
+        rateDesc.Margin = new Thickness(0, 2, 0, 0);
+        rateBox.Children.Add(rateDesc);
+        rateBox.Children.Add(chipPanel);
+        pageLook.Children.Add(Card(rateBox));
+
+        pageLook.Children.Add(Card(SwitchRow("Видны на скриншотах",
+            "Виджеты попадают в скриншоты и запись экрана (немного медленнее).", s.ShowInScreenshots,
+            on => { s.ShowInScreenshots = on; m.ApplyRefreshInterval(); s.Save(); })));
+
+        // ---- сборка окна ----
+        var body = new StackPanel { Margin = new Thickness(24, 0, 24, 24) };
+        body.Children.Add(pageWidgets);
+        body.Children.Add(pageLook);
+        var ver = Assembly.GetExecutingAssembly().GetName().Version;
+        var verText = T("Версия " + (ver != null ? ver.ToString(3) : "?"), 11, Muted);
+        verText.HorizontalAlignment = HorizontalAlignment.Center;
+        verText.Margin = new Thickness(0, 6, 0, 0);
+        body.Children.Add(verText);
+
+        var scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = body
+        };
+
+        var top2 = new StackPanel();
+        top2.Children.Add(header);
+        top2.Children.Add(tabBar);
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        Grid.SetRow(scroll, 1);
+        root.Children.Add(top2);
+        root.Children.Add(scroll);
+        Content = root;
 
         Action refresh = () => { foreach (var r in refreshers) r(); };
         m.Changed += refresh;
