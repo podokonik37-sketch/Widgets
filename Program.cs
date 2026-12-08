@@ -71,6 +71,7 @@ static class Program
             Log.Once("Сбой интерфейса: " + e.Exception);
             e.Handled = true;
         };
+        Log.Once("запуск Widgets " + typeof(Program).Assembly.GetName().Version?.ToString(3) + ", Windows " + Environment.OSVersion.Version);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Once("Аварийное закрытие: " + e.ExceptionObject);
         TaskScheduler.UnobservedTaskException += (_, e) =>
         {

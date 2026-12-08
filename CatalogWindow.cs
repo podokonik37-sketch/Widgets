@@ -322,6 +322,46 @@ public sealed class CatalogWindow : Window
         Select(true);
 
         // ---- вкладка "Виджеты" ----
+        // поиск и счётчик включённых
+        var searchText = new TextBox
+        {
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Foreground = Brushes.White,
+            CaretBrush = Brushes.White,
+            FontSize = 14,
+            Padding = new Thickness(0),
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        var placeholder = T("Поиск виджетов", 14, Muted);
+        placeholder.IsHitTestVisible = false;
+        placeholder.VerticalAlignment = VerticalAlignment.Center;
+        var searchGrid = new Grid();
+        searchGrid.Children.Add(searchText);
+        searchGrid.Children.Add(placeholder);
+        var searchBox = new Border
+        {
+            Background = CardBg,
+            BorderBrush = CardEdge,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(14, 9, 14, 9),
+            Child = searchGrid
+        };
+        var count = T("", 12, Muted);
+        count.VerticalAlignment = VerticalAlignment.Center;
+        count.Margin = new Thickness(14, 0, 2, 0);
+        var searchRow = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+        searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(count, 1);
+        searchRow.Children.Add(searchBox);
+        searchRow.Children.Add(count);
+        pageWidgets.Children.Add(searchRow);
+
+        var cards = new List<(Border Card, string Text)>();
+        int total = 0;
+
         int n = 0;
         foreach (var w in WidgetManager.All)
         {
@@ -466,8 +506,41 @@ public sealed class CatalogWindow : Window
             var stack = new StackPanel();
             stack.Children.Add(top);
             stack.Children.Add(panel);
-            pageWidgets.Children.Add(Card(stack));
+            var card = Card(stack);
+            cards.Add((card, (info.Title + " " + info.Description).ToLowerInvariant()));
+            total++;
+            pageWidgets.Children.Add(card);
         }
+
+        var noResults = T("Ничего не найдено", 14, Muted);
+        noResults.HorizontalAlignment = HorizontalAlignment.Center;
+        noResults.Margin = new Thickness(0, 24, 0, 0);
+        noResults.Visibility = Visibility.Collapsed;
+        pageWidgets.Children.Add(noResults);
+
+        void Filter()
+        {
+            var q = searchText.Text.Trim().ToLowerInvariant();
+            placeholder.Visibility = searchText.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            int shown = 0;
+            foreach (var c in cards)
+            {
+                bool vis = q.Length == 0 || c.Text.Contains(q);
+                c.Card.Visibility = vis ? Visibility.Visible : Visibility.Collapsed;
+                if (vis) shown++;
+            }
+            noResults.Visibility = shown == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        searchText.TextChanged += (_, _) => Filter();
+
+        void UpdateCount()
+        {
+            int enabled = 0;
+            foreach (var w2 in WidgetManager.All) if (m.IsOpen(w2.Id)) enabled++;
+            count.Text = "Включено " + enabled + " из " + total;
+        }
+        refreshers.Add(UpdateCount);
+        UpdateCount();
 
         // ---- вкладка "Оформление" ----
         pageLook.Children.Add(Card(SliderRow("Размытие", 0, 12, s.Blur, true, v => ((int)v).ToString(),
