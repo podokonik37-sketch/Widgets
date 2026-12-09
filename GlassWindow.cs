@@ -32,7 +32,7 @@ public abstract class GlassWindow : Window
     BackdropFrame? _pending;
     public bool HasBackdrop => _hasBackdrop;
     UIElement? _body;
-    readonly double _baseW, _baseH;            // размер виджета при масштабе 100 %
+    double _baseW, _baseH;                     // размер виджета при масштабе 100 %
 
     // Менеджер просит обновить фон, когда виджет двигают.
     public event Action<GlassWindow>? Moved;
@@ -101,6 +101,14 @@ public abstract class GlassWindow : Window
         remove.Click += (_, _) => { Cfg.Enabled = false; Settings.Save(); Close(); };
         ContextMenu = new ContextMenu { Items = { remove } };
 
+        ApplyStyle();
+    }
+
+    // Виджет может сам стать больше или меньше (например, плеер с текстом песни).
+    protected void SetBaseSize(double w, double h)
+    {
+        _baseW = w;
+        _baseH = h;
         ApplyStyle();
     }
 

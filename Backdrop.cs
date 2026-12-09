@@ -114,11 +114,26 @@ static class Backdrop
         }
     }
 
+    // На старых версиях Windows 10 скрыть виджет от захвата нельзя. Тогда он попадал бы в собственный снимок
+    // вместе со своим цветом, и цвет накладывался бы заново на каждом кадре. В этом случае снимаем экран
+    // без флага CAPTUREBLT: полупрозрачные (слоистые) окна, в том числе наши виджеты, в снимок не попадают.
+    static volatile bool _cantExclude;
+
     static void Exclude(GlassWindow w, bool on)
     {
         if (on == w.Excluded) return;
+        if (_cantExclude) return;
         if (SetWindowDisplayAffinity(w.Hwnd, on ? ExcludeFromCapture : 0u)) w.Excluded = on;
-        else Log.Once("SetWindowDisplayAffinity не сработал, ошибка " + Marshal.GetLastWin32Error());
+        else
+        {
+            int err = Marshal.GetLastWin32Error();
+            if (on)
+            {
+                _cantExclude = true;
+                Log.Once("SetWindowDisplayAffinity не сработал (ошибка " + err + "), снимаю фон без полупрозрачных окон");
+            }
+            else Log.Once("SetWindowDisplayAffinity (снятие) не сработал, ошибка " + err);
+        }
     }
 
     static void Process(List<GlassWindow> todo, int blur)
@@ -203,7 +218,7 @@ static class Backdrop
         {
             IntPtr dst = g.GetHdc();
             IntPtr scr = GetDC(IntPtr.Zero);
-            try { BitBlt(dst, 0, 0, cw, ch, scr, x0, y0, SrcCopy | CaptureBlt); }
+            try { BitBlt(dst, 0, 0, cw, ch, scr, x0, y0, _cantExclude ? SrcCopy : SrcCopy | CaptureBlt); }
             finally { ReleaseDC(IntPtr.Zero, scr); g.ReleaseHdc(dst); }
         }
 

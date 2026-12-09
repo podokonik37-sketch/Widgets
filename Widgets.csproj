@@ -9,7 +9,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <RootNamespace>Widgets</RootNamespace>
     <AssemblyName>Widgets</AssemblyName>
-    <Version>0.9.0</Version>
+    <Version>0.11.1</Version>
     <ApplicationIcon>app.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>

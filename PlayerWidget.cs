@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Threading.Tasks;
 using System.Windows.Threading;
 
 namespace Widgets;
@@ -21,6 +22,16 @@ public sealed class PlayerWidget : GlassWindow
     readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromSeconds(1) };
     MediaInfo _info = MediaWatcher.Empty;
     bool _showRemaining;
+
+    // караоке: текст песни, строки подсвечиваются по времени
+    readonly Border _lyricsToggle;
+    readonly Grid _lyricsBox = new() { Height = 150, Margin = new Thickness(0, 10, 0, 0), ClipToBounds = true, Visibility = Visibility.Collapsed };
+    readonly TextBlock[] _ly = new TextBlock[5];
+    bool _karaoke;
+    string _lyricsKey = "";
+    string _lyricsNote = "";
+    LyricsResult? _lyrics;
+    int _lineIdx = -2;     // -2: надо перерисовать строки, -3: показана заметка ("Ищу текст…")
 
     public PlayerWidget(AppSettings settings) : base("player", settings, 330, 195)
     {
@@ -43,8 +54,42 @@ public sealed class PlayerWidget : GlassWindow
         var head = new Grid();
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.Children.Add(_cover);
         head.Children.Add(texts);
+
+        // переключатель "Текст": включён, и виджет становится больше, чтобы вместился текст песни
+        var tt = Ui.Text(11, null, true);
+        tt.Text = "Текст";
+        _lyricsToggle = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(9, 3, 9, 3),
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Top,
+            Cursor = Cursors.Hand,
+            ToolTip = "Показать текст песни (караоке)",
+            Child = tt
+        };
+        _lyricsToggle.MouseLeftButtonDown += (_, e) => e.Handled = true; // клик не тащит окно
+        _lyricsToggle.MouseLeftButtonUp += (_, _) => SetKaraoke(!_karaoke);
+        Grid.SetColumn(_lyricsToggle, 2);
+        head.Children.Add(_lyricsToggle);
+
+        // пять строк текста: две прошедшие, текущая, две следующие
+        var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        for (int k = 0; k < 5; k++)
+        {
+            var tb = k == 2 ? Ui.Text(17, null, true) : Ui.Text(k == 1 || k == 3 ? 13 : 12, Ui.Sub);
+            tb.TextAlignment = TextAlignment.Center;
+            tb.TextWrapping = TextWrapping.Wrap;
+            tb.HorizontalAlignment = HorizontalAlignment.Center;
+            tb.Margin = new Thickness(0, 3, 0, 3);
+            if (k == 0 || k == 4) tb.Opacity = 0.55;
+            _ly[k] = tb;
+            lines.Children.Add(tb);
+        }
+        _lyricsBox.Children.Add(lines);
 
         // слева текущее время, справа общая длина (клик по ней переключает на "осталось")
         _tCur.MinWidth = 34;
@@ -88,8 +133,11 @@ public sealed class PlayerWidget : GlassWindow
         Body = Ui.Card(new StackPanel
         {
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { head, timeRow, controls }
+            Children = { head, _lyricsBox, timeRow, controls }
         });
+
+        _karaoke = GetData("karaoke") == "1";
+        ApplyKaraokeLayout();
 
         _media.Changed += OnInfo;
         _tick.Tick += (_, _) => UpdateProgress();
@@ -123,7 +171,85 @@ public sealed class PlayerWidget : GlassWindow
 
         // таймер нужен только пока что-то играет
         if (info.Playing) _tick.Start(); else _tick.Stop();
+        EnsureLyrics();
         UpdateProgress();
+    }
+
+    // ---- караоке ----
+    void SetKaraoke(bool on)
+    {
+        _karaoke = on;
+        SetData("karaoke", on ? "1" : "0");
+        ApplyKaraokeLayout();
+        _lyricsKey = "";   // при включении ищем текст заново (из памяти, если уже искали)
+        EnsureLyrics();
+        UpdateProgress();
+    }
+
+    void ApplyKaraokeLayout()
+    {
+        _lyricsBox.Visibility = _karaoke ? Visibility.Visible : Visibility.Collapsed;
+        _lyricsToggle.Background = new SolidColorBrush(Color.FromArgb(_karaoke ? (byte)0x66 : (byte)0x26, 255, 255, 255));
+        _tick.Interval = _karaoke ? TimeSpan.FromMilliseconds(250) : TimeSpan.FromSeconds(1);
+        // без текста виджет такой же, как был; с текстом шире и выше
+        if (_karaoke) SetBaseSize(370, 355); else SetBaseSize(330, 195);
+    }
+
+    void EnsureLyrics()
+    {
+        if (!_karaoke) return;
+        string key = _info.HasSession ? _info.Artist + "|" + _info.Title : "";
+        if (key == _lyricsKey) return;
+        _lyricsKey = key;
+        _lyrics = null;
+        if (key == "") { _lyricsNote = "Включи музыку, и здесь появится текст"; ShowNote(); return; }
+        _lyricsNote = "Ищу текст…";
+        ShowNote();
+        _ = LoadLyricsAsync(key, _info);
+    }
+
+    async Task LoadLyricsAsync(string key, MediaInfo info)
+    {
+        var res = await Lyrics.Find(info.Artist, info.Title, info.Duration);
+        if (key != _lyricsKey) return;   // песня уже сменилась
+        _lyrics = res;
+        if (res?.Lines != null) _lyricsNote = "";
+        else if (res == null) _lyricsNote = "Текст не нашёлся";
+        else if (res.Instrumental) _lyricsNote = "Без слов";
+        else _lyricsNote = "Для этой песни нет текста с отметками времени";
+        _lineIdx = -2;
+        UpdateLyrics(Pos());
+    }
+
+    void ShowNote()
+    {
+        for (int k = 0; k < 5; k++) _ly[k].Text = k == 2 ? _lyricsNote : "";
+        _lineIdx = -3;
+    }
+
+    void UpdateLyrics(double pos)
+    {
+        if (!_karaoke) return;
+        var lines = _lyrics?.Lines;
+        if (lines == null) { if (_lineIdx != -3) ShowNote(); return; }
+
+        // номер последней строки, время которой уже наступило (чуть раньше, чтобы слова не опаздывали)
+        double t = pos + 0.25;
+        int idx = -1, lo = 0, hi = lines.Count - 1;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) / 2;
+            if (lines[mid].Time <= t) { idx = mid; lo = mid + 1; } else hi = mid - 1;
+        }
+        if (idx == _lineIdx) return;
+        _lineIdx = idx;
+        for (int k = 0; k < 5; k++)
+        {
+            int i = idx + k - 2;
+            string txt = i >= 0 && i < lines.Count ? lines[i].Text : "";
+            if (k == 2 && idx >= 0 && txt.Length == 0) txt = "♪";
+            _ly[k].Text = txt;
+        }
     }
 
     double Pos()
@@ -139,6 +265,7 @@ public sealed class PlayerWidget : GlassWindow
         double pos = Pos();
         _seek.SetFraction(_info.Duration > 0 ? pos / _info.Duration : 0);
         ShowTimes(pos);
+        UpdateLyrics(pos);
     }
 
     void ShowTimes(double pos)

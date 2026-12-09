@@ -22,6 +22,7 @@ public sealed class WidgetManager
         new("weather", "Погода", "Температура и прогноз на 3 дня", s => new WeatherWidget(s)),
         new("rates", "Курсы", "Доллар, евро, рубль и TON в BYN", s => new RatesWidget(s)),
         new("calendar", "Календарь", "Сегодняшнее число", s => new CalendarWidget(s)),
+        new("photo", "Фото", "Фото под цвет обоев или акцента Windows", s => new PhotoWidget(s)),
     };
 
     readonly AppSettings _s;
