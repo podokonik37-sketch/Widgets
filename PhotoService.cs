@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -101,10 +103,12 @@ static class Palette
     }
 }
 
-// Фото берём из Lorem Picsum (picsum.photos): бесплатно, без ключей и регистрации, снимки с Unsplash.
-// Поиска по цвету там нет, поэтому цвет каждого фото считаем сами и выбираем самые близкие к нужному.
+// Фото берём из Wikimedia Commons (раздел "Избранные изображения"): бесплатно, без ключей и регистрации,
+// сервис доступен почти везде. Поиска по цвету там нет, поэтому ищем по слову, которое подходит цвету
+// (синий: небо, море; зелёный: лес, луг), считаем цвет каждого фото сами и берём самые близкие.
 static class Photos
 {
+    // Id = номер страницы на Commons; Photographer = автор и лицензия (по правилам Commons подпись обязательна).
     public sealed record Candidate(long Id, string Thumb, string Large, string Photographer);
 
     static readonly string Dir = Path.Combine(
@@ -121,27 +125,89 @@ static class Photos
         return Math.Sqrt(dr * dr + dg * dg + db * db);
     }
 
-    // Берёт случайную страницу каталога, считает цвет у 40 фото и возвращает 12 самых близких к нужному цвету.
+    // Подбирает английские слова для поиска по тону цвета.
+    static string[] WordsFor(Color c)
+    {
+        double r = c.R / 255.0, g = c.G / 255.0, b = c.B / 255.0;
+        double max = Math.Max(r, Math.Max(g, b)), min = Math.Min(r, Math.Min(g, b)), d = max - min;
+        if (d < 0.12)
+            return max > 0.7 ? new[] { "mist", "snow", "fog", "clouds" }
+                 : max < 0.3 ? new[] { "night", "dark forest", "moon" }
+                 : new[] { "rocks", "stone", "cloudy sky" };
+        double hue = max == r ? ((g - b) / d) % 6 : max == g ? (b - r) / d + 2 : (r - g) / d + 4;
+        hue *= 60;
+        if (hue < 0) hue += 360;
+        if (hue < 15 || hue >= 345) return new[] { "sunset", "red sky", "poppy" };
+        if (hue < 45) return new[] { "autumn", "sunrise", "desert" };
+        if (hue < 70) return new[] { "wheat field", "sunflower", "golden light" };
+        if (hue < 160) return new[] { "forest", "meadow", "green valley" };
+        if (hue < 200) return new[] { "turquoise sea", "lake", "glacier" };
+        if (hue < 255) return new[] { "blue sky", "ocean", "mountains" };
+        if (hue < 300) return new[] { "lavender", "twilight", "purple sky" };
+        return new[] { "cherry blossom", "pink sky", "flowers" };
+    }
+
+    static string Clean(string html)
+    {
+        var t = WebUtility.HtmlDecode(Regex.Replace(html, "<[^>]+>", " "));
+        t = Regex.Replace(t, @"\s+", " ").Trim();
+        return t.Length > 40 ? t.Substring(0, 40).TrimEnd() + "…" : t;
+    }
+
+    // Один поисковый запрос к Commons. Добавляет найденные jpeg в список (без повторов).
+    static async Task<int> Query(string search, int offset, List<(long Id, string Large, string Credit)> into)
+    {
+        string url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6"
+                   + "&gsrsearch=" + Uri.EscapeDataString(search) + "&gsrlimit=30&gsroffset=" + offset
+                   + "&prop=imageinfo&iiprop=url%7Cextmetadata&iiurlwidth=960&iiextmetadatafilter=Artist%7CLicenseShortName";
+        using var doc = await Net.GetJson(url);
+        if (!doc.RootElement.TryGetProperty("query", out var q) || !q.TryGetProperty("pages", out var pages)) return 0;
+        int added = 0;
+        foreach (var prop in pages.EnumerateObject())
+        {
+            var pg = prop.Value;
+            if (!pg.TryGetProperty("pageid", out var pid) || !pg.TryGetProperty("imageinfo", out var iis) || iis.GetArrayLength() == 0) continue;
+            long id = pid.GetInt64();
+            var ii = iis[0];
+            string large = Str(ii, "thumburl");
+            if (!large.Contains("/960px-") || into.Any(x => x.Id == id)) continue;   // нужен стандартный размер превью
+            string artist = "", license = "";
+            if (ii.TryGetProperty("extmetadata", out var md))
+            {
+                if (md.TryGetProperty("Artist", out var a)) artist = Clean(Str(a, "value"));
+                if (md.TryGetProperty("LicenseShortName", out var l)) license = Clean(Str(l, "value"));
+            }
+            string credit = artist.Length == 0 ? "автор не указан" : artist;
+            if (license.Length > 0) credit += " (" + license + ")";
+            into.Add((id, large, credit));
+            added++;
+        }
+        return added;
+    }
+
+    static string Resize(string large, int width) => large.Replace("/960px-", "/" + width + "px-");
+
+    // Ищет фото по тону цвета, считает цвет у каждого и возвращает 12 самых близких к нужному.
     public static async Task<List<Candidate>> Search(Color target)
     {
-        int page = Random.Shared.Next(1, 11);
-        var items = new List<(long Id, string Author)>();
-        using (var doc = await Net.GetJson("https://picsum.photos/v2/list?page=" + page + "&limit=40"))
+        var found = new List<(long Id, string Large, string Credit)>();
+        foreach (var word in WordsFor(target).OrderBy(_ => Random.Shared.Next()).Take(3))
         {
-            if (doc.RootElement.ValueKind != JsonValueKind.Array) return new List<Candidate>();
-            foreach (var e in doc.RootElement.EnumerateArray())
-                if (long.TryParse(Str(e, "id"), out var id)) items.Add((id, Str(e, "author")));
+            string q = "incategory:\"Featured pictures on Wikimedia Commons\" " + word + " filemime:image/jpeg";
+            int added = await Query(q, Random.Shared.Next(0, 3) * 20, found);
+            if (added == 0) await Query(q, 0, found);
+            if (found.Count >= 24) break;
         }
 
-        var gate = new SemaphoreSlim(8);
-        var tasks = items.Select(async it =>
+        var gate = new SemaphoreSlim(6);
+        var tasks = found.Select(async it =>
         {
             lock (Known) { if (Known.ContainsKey(it.Id)) return; }
             await gate.WaitAsync();
             try
             {
-                var bytes = await Net.GetBytes("https://picsum.photos/id/" + it.Id + "/96/64");
-                var col = Palette.Dominant(Decode(bytes, 96));
+                var bytes = await Net.GetBytes(Resize(it.Large, 120));
+                var col = Palette.Dominant(Decode(bytes, 120));
                 if (col != null) lock (Known) Known[it.Id] = col.Value;
             }
             catch (Exception ex) { Log.Once("фото (цвет): " + ex.Message); }
@@ -149,15 +215,12 @@ static class Photos
         }).ToList();
         await Task.WhenAll(tasks);
 
-        var ranked = new List<(long Id, string Author, double D)>();
+        var ranked = new List<(long Id, string Large, string Credit, double D)>();
         lock (Known)
-            foreach (var it in items)
-                if (Known.TryGetValue(it.Id, out var c)) ranked.Add((it.Id, it.Author, Dist(c, target)));
+            foreach (var it in found)
+                if (Known.TryGetValue(it.Id, out var c)) ranked.Add((it.Id, it.Large, it.Credit, Dist(c, target)));
         return ranked.OrderBy(x => x.D).Take(12)
-            .Select(x => new Candidate(x.Id,
-                "https://picsum.photos/id/" + x.Id + "/300/200",
-                "https://picsum.photos/id/" + x.Id + "/900/600",
-                x.Author))
+            .Select(x => new Candidate(x.Id, Resize(x.Large, 330), x.Large, x.Credit))
             .ToList();
     }
 

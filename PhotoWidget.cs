@@ -11,7 +11,7 @@ using System.Threading.Tasks;
 namespace Widgets;
 
 // Виджет "Фото": показывает одно фото. Фото подбирается под главный цвет обоев или акцент Windows
-// (считаем цвет фото сами, источник: picsum.photos, ключи не нужны), на выбор три варианта.
+// (считаем цвет фото сами, источник: Wikimedia Commons, ключи не нужны), на выбор три варианта.
 public sealed class PhotoWidget : GlassWindow
 {
     readonly Grid _stage = new();
@@ -77,7 +77,7 @@ public sealed class PhotoWidget : GlassWindow
         };
 
         var credit = Ui.Text(10, Brushes.White);
-        credit.Text = "Фото: " + GetData("credit") + " · Unsplash";
+        credit.Text = "Фото: " + GetData("credit") + " · Wikimedia Commons";
         credit.TextTrimming = TextTrimming.CharacterEllipsis;
         credit.Margin = new Thickness(12, 18, 12, 7);
         var shade = new Border
