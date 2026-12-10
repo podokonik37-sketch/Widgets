@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Media;
@@ -46,7 +47,20 @@ static class Palette
             bi.EndInit();
             bi.Freeze();
 
-            var fc = new FormatConvertedBitmap(bi, PixelFormats.Bgra32, null, 0);
+            return Dominant(bi);
+        }
+        catch (Exception ex)
+        {
+            Log.Once("цвет обоев: " + ex.Message);
+            return null;
+        }
+    }
+    // Самый "цветной" оттенок картинки. Серые и почти чёрные пиксели не считаются; если картинка серая, берём средний цвет.
+    public static Color? Dominant(BitmapSource src)
+    {
+        try
+        {
+            var fc = new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
             int w = fc.PixelWidth, h = fc.PixelHeight;
             var px = new byte[w * h * 4];
             fc.CopyPixels(px, w * 4, 0);
@@ -81,13 +95,14 @@ static class Palette
         }
         catch (Exception ex)
         {
-            Log.Once("цвет обоев: " + ex.Message);
+            Log.Once("главный цвет картинки: " + ex.Message);
             return null;
         }
     }
 }
 
-// Поиск фото на Pexels по цвету и темe, скачивание в папку %AppData%\Widgets\photos.
+// Фото берём из Lorem Picsum (picsum.photos): бесплатно, без ключей и регистрации, снимки с Unsplash.
+// Поиска по цвету там нет, поэтому цвет каждого фото считаем сами и выбираем самые близкие к нужному.
 static class Photos
 {
     public sealed record Candidate(long Id, string Thumb, string Large, string Photographer);
@@ -95,36 +110,55 @@ static class Photos
     static readonly string Dir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Widgets", "photos");
 
+    static readonly Dictionary<long, Color> Known = new();   // уже посчитанные главные цвета фото
+
     static string Str(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
 
-    public static async Task<List<Candidate>> Search(string key, string query, Color color)
+    static double Dist(Color a, Color b)
     {
-        string hex = color.R.ToString("x2") + color.G.ToString("x2") + color.B.ToString("x2");
-        var list = await Query(key, query, "&color=%23" + hex);
-        if (list.Count < 3)   // по цвету мало, добавим просто по теме
-            foreach (var c in await Query(key, query, ""))
-                if (!list.Any(x => x.Id == c.Id)) list.Add(c);
-        for (int i = list.Count - 1; i > 0; i--)   // перемешиваем, чтобы варианты менялись
-        {
-            int j = Random.Shared.Next(i + 1);
-            (list[i], list[j]) = (list[j], list[i]);
-        }
-        return list;
+        double dr = a.R - b.R, dg = a.G - b.G, db = a.B - b.B;
+        return Math.Sqrt(dr * dr + dg * dg + db * db);
     }
 
-    static async Task<List<Candidate>> Query(string key, string query, string extra)
+    // Берёт случайную страницу каталога, считает цвет у 40 фото и возвращает 12 самых близких к нужному цвету.
+    public static async Task<List<Candidate>> Search(Color target)
     {
-        string url = "https://api.pexels.com/v1/search?query=" + Uri.EscapeDataString(query) + extra + "&orientation=landscape&per_page=24";
-        using var doc = await Net.GetJsonAuth(url, key);
-        var list = new List<Candidate>();
-        if (!doc.RootElement.TryGetProperty("photos", out var arr) || arr.ValueKind != JsonValueKind.Array) return list;
-        foreach (var p in arr.EnumerateArray())
+        int page = Random.Shared.Next(1, 11);
+        var items = new List<(long Id, string Author)>();
+        using (var doc = await Net.GetJson("https://picsum.photos/v2/list?page=" + page + "&limit=40"))
         {
-            if (!p.TryGetProperty("src", out var src) || !p.TryGetProperty("id", out var id)) continue;
-            list.Add(new Candidate(id.GetInt64(), Str(src, "medium"), Str(src, "large"), Str(p, "photographer")));
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return new List<Candidate>();
+            foreach (var e in doc.RootElement.EnumerateArray())
+                if (long.TryParse(Str(e, "id"), out var id)) items.Add((id, Str(e, "author")));
         }
-        return list;
+
+        var gate = new SemaphoreSlim(8);
+        var tasks = items.Select(async it =>
+        {
+            lock (Known) { if (Known.ContainsKey(it.Id)) return; }
+            await gate.WaitAsync();
+            try
+            {
+                var bytes = await Net.GetBytes("https://picsum.photos/id/" + it.Id + "/96/64");
+                var col = Palette.Dominant(Decode(bytes, 96));
+                if (col != null) lock (Known) Known[it.Id] = col.Value;
+            }
+            catch (Exception ex) { Log.Once("фото (цвет): " + ex.Message); }
+            finally { gate.Release(); }
+        }).ToList();
+        await Task.WhenAll(tasks);
+
+        var ranked = new List<(long Id, string Author, double D)>();
+        lock (Known)
+            foreach (var it in items)
+                if (Known.TryGetValue(it.Id, out var c)) ranked.Add((it.Id, it.Author, Dist(c, target)));
+        return ranked.OrderBy(x => x.D).Take(12)
+            .Select(x => new Candidate(x.Id,
+                "https://picsum.photos/id/" + x.Id + "/300/200",
+                "https://picsum.photos/id/" + x.Id + "/900/600",
+                x.Author))
+            .ToList();
     }
 
     static BitmapImage Decode(byte[] bytes, int width)

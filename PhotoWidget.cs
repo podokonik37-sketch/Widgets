@@ -11,15 +11,9 @@ using System.Threading.Tasks;
 namespace Widgets;
 
 // Виджет "Фото": показывает одно фото. Фото подбирается под главный цвет обоев или акцент Windows
-// (поиск по цвету на Pexels), на выбор три варианта.
+// (считаем цвет фото сами, источник: picsum.photos, ключи не нужны), на выбор три варианта.
 public sealed class PhotoWidget : GlassWindow
 {
-    static readonly (string Name, string Query)[] Topics =
-    {
-        ("Природа", "nature"), ("Город", "city"), ("Космос", "space"),
-        ("Море", "sea"), ("Абстракция", "abstract"), ("Минимализм", "minimal")
-    };
-
     readonly Grid _stage = new();
     bool _choosing;
     List<Photos.Candidate> _cands = new();
@@ -28,7 +22,6 @@ public sealed class PhotoWidget : GlassWindow
     TextBlock? _status;
     Border? _dot, _wallPill, _accentPill;
     readonly Border[] _thumbs = new Border[3];
-    readonly List<Border> _topicPills = new();
 
     public PhotoWidget(AppSettings settings) : base("photo", settings, 320, 240)
     {
@@ -36,19 +29,13 @@ public sealed class PhotoWidget : GlassWindow
         Render();
     }
 
-    // Перестраивает содержимое под текущее состояние: нужен ключ, подбор, показ фото или пусто.
+    // Перестраивает содержимое под текущее состояние: подбор, показ фото или пусто.
     void Render()
     {
         _stage.Children.Clear();
-        if (GetData("key") == "")
-        {
-            SetBaseSize(320, 240);
-            _stage.Children.Add(KeyPanel());
-            return;
-        }
         if (_choosing)
         {
-            SetBaseSize(390, 340);
+            SetBaseSize(370, 290);
             _stage.Children.Add(ChoosePanel());
             return;
         }
@@ -62,27 +49,6 @@ public sealed class PhotoWidget : GlassWindow
         var p = Ctl.Pill(text, click);
         p.Background = Ui.Track;
         return p;
-    }
-
-    UIElement KeyPanel()
-    {
-        var title = Ui.Text(15, null, true);
-        title.Text = "Фото под цвет";
-        var hint = Ui.Text(12, Ui.Sub);
-        hint.Text = "Нужен бесплатный ключ Pexels: pexels.com/api (регистрация занимает минуту).";
-        hint.TextWrapping = TextWrapping.Wrap;
-        hint.Margin = new Thickness(0, 4, 0, 12);
-        var box = new HintBox("Вставь ключ сюда");
-        var save = Chip("Сохранить", () =>
-        {
-            var k = box.Box.Text.Trim();
-            if (k.Length == 0) return;
-            SetData("key", k);
-            Render();
-        });
-        save.HorizontalAlignment = HorizontalAlignment.Left;
-        save.Margin = new Thickness(0, 14, 0, 0);
-        return new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12), Children = { title, hint, box, save } };
     }
 
     UIElement EmptyPanel()
@@ -111,7 +77,7 @@ public sealed class PhotoWidget : GlassWindow
         };
 
         var credit = Ui.Text(10, Brushes.White);
-        credit.Text = "Фото: " + GetData("credit") + " · Pexels";
+        credit.Text = "Фото: " + GetData("credit") + " · Unsplash";
         credit.TextTrimming = TextTrimming.CharacterEllipsis;
         credit.Margin = new Thickness(12, 18, 12, 7);
         var shade = new Border
@@ -156,8 +122,6 @@ public sealed class PhotoWidget : GlassWindow
         ? Palette.Accent()
         : Palette.Wallpaper() ?? Palette.Accent();
 
-    int TopicIndex() => int.TryParse(GetData("topic", "0"), out var i) && i >= 0 && i < Topics.Length ? i : 0;
-
     void SetStatus(string text)
     {
         if (_status != null) _status.Text = text;
@@ -168,19 +132,13 @@ public sealed class PhotoWidget : GlassWindow
         bool accent = GetData("source", "wall") == "accent";
         if (_wallPill != null) _wallPill.Background = accent ? Brushes.Transparent : Ui.Track;
         if (_accentPill != null) _accentPill.Background = accent ? Ui.Track : Brushes.Transparent;
-        int ti = TopicIndex();
-        for (int i = 0; i < _topicPills.Count; i++)
-            _topicPills[i].Background = i == ti ? new SolidColorBrush(Color.FromArgb(0x99, 255, 255, 255)) : Ui.Track;
-        for (int i = 0; i < _topicPills.Count; i++)
-            ((TextBlock)_topicPills[i].Child).Foreground = i == ti ? Brushes.Black : Brushes.White;
     }
 
     UIElement ChoosePanel()
     {
-        _topicPills.Clear();
         var grid = new Grid { Margin = new Thickness(6) };
-        for (int r = 0; r < 5; r++)
-            grid.RowDefinitions.Add(new RowDefinition { Height = r == 3 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+        for (int r = 0; r < 4; r++)
+            grid.RowDefinitions.Add(new RowDefinition { Height = r == 2 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
 
         // строка 0: цвет, откуда он, выход
         var head = new Grid();
@@ -215,27 +173,14 @@ public sealed class PhotoWidget : GlassWindow
         head.Children.Add(back);
         grid.Children.Add(head);
 
-        // строка 1: темы
-        var topics = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
-        for (int i = 0; i < Topics.Length; i++)
-        {
-            int ti = i;
-            var chip = Chip(Topics[i].Name, () => { SetData("topic", ti.ToString()); Highlight(); _ = LoadCandidates(); });
-            chip.Margin = new Thickness(0, 0, 6, 6);
-            _topicPills.Add(chip);
-            topics.Children.Add(chip);
-        }
-        Grid.SetRow(topics, 1);
-        grid.Children.Add(topics);
-
-        // строка 2: подсказка или ошибка
+        // строка 1: подсказка или ошибка
         _status = Ui.Text(12, Ui.Sub);
         _status.TextWrapping = TextWrapping.Wrap;
-        _status.Margin = new Thickness(0, 2, 0, 6);
-        Grid.SetRow(_status, 2);
+        _status.Margin = new Thickness(0, 10, 0, 6);
+        Grid.SetRow(_status, 1);
         grid.Children.Add(_status);
 
-        // строка 3: три варианта
+        // строка 2: три варианта
         var thumbs = new UniformGrid { Columns = 3 };
         for (int i = 0; i < 3; i++)
         {
@@ -252,20 +197,21 @@ public sealed class PhotoWidget : GlassWindow
             _thumbs[i] = b;
             thumbs.Children.Add(b);
         }
-        Grid.SetRow(thumbs, 3);
+        Grid.SetRow(thumbs, 2);
         grid.Children.Add(thumbs);
 
-        // строка 4: другие варианты и смена ключа
+        // строка 3: другие варианты
         var more = Chip("Другие варианты", () =>
         {
-            if (_cands.Count == 0) { _ = LoadCandidates(); return; }
-            _page = (_page + 1) % Math.Max(1, (_cands.Count + 2) / 3);
+            int pages = Math.Max(1, (_cands.Count + 2) / 3);
+            if (_cands.Count == 0 || _page + 1 >= pages) { _ = LoadCandidates(); return; }   // закончились: берём новую порцию
+            _page++;
             UpdateThumbs();
         });
-        var key = Chip("Сменить ключ", () => { SetData("key", ""); _choosing = false; Render(); });
-        var bottom = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0), Children = { more, key } };
-        Grid.SetRow(bottom, 4);
-        grid.Children.Add(bottom);
+        more.Margin = new Thickness(0, 8, 0, 0);
+        more.HorizontalAlignment = HorizontalAlignment.Left;
+        Grid.SetRow(more, 3);
+        grid.Children.Add(more);
 
         Highlight();
         return grid;
@@ -274,26 +220,23 @@ public sealed class PhotoWidget : GlassWindow
     async Task LoadCandidates()
     {
         int gen = ++_searchGen;
-        string key = GetData("key");
-        SetStatus("Ищу фото…");
+        SetStatus("Подбираю фото под цвет, это займёт несколько секунд…");
         try
         {
             var color = GetColor();
             if (_dot != null) _dot.Background = new SolidColorBrush(color);
-            var list = await Photos.Search(key, Topics[TopicIndex()].Query, color);
+            var list = await Photos.Search(color);
             if (gen != _searchGen) return;
             _cands = list;
             _page = 0;
-            SetStatus(list.Count == 0 ? "Ничего не нашлось, попробуй другую тему." : "Нажми на фото, которое нравится.");
+            SetStatus(list.Count == 0 ? "Ничего не нашлось, нажми «Другие варианты»." : "Нажми на фото, которое нравится.");
             UpdateThumbs();
         }
         catch (Exception ex)
         {
             if (gen != _searchGen) return;
             Log.Once("фото: " + ex.Message);
-            SetStatus(ex.Message.Contains("401") ? "Ключ не подошёл. Нажми «Сменить ключ»."
-                    : ex.Message.Contains("429") ? "Слишком много запросов, попробуй чуть позже."
-                    : "Не удалось связаться с Pexels. Проверь интернет.");
+            SetStatus("Не удалось связаться с сервисом фото. Проверь интернет.");
         }
     }
 
