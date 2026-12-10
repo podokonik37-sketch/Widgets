@@ -1,8 +1,10 @@
 using System;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Threading.Tasks;
 using System.Windows.Threading;
 
@@ -31,6 +33,9 @@ public sealed class PlayerWidget : GlassWindow
     string _lyricsKey = "";
     string _lyricsNote = "";
     LyricsResult? _lyrics;
+    StackPanel? _lyricsLines;
+    string _lyAnim = "slide";   // как меняется строка: slide, fade, none
+    double _lyShift;            // сдвиг текста по времени, секунды
     int _lineIdx = -2;     // -2: надо перерисовать строки, -3: показана заметка ("Ищу текст…")
 
     public PlayerWidget(AppSettings settings) : base("player", settings, 330, 195)
@@ -77,7 +82,7 @@ public sealed class PlayerWidget : GlassWindow
         head.Children.Add(_lyricsToggle);
 
         // пять строк текста: две прошедшие, текущая, две следующие
-        var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        _lyricsLines = new StackPanel { VerticalAlignment = VerticalAlignment.Center, RenderTransform = new TranslateTransform() };
         for (int k = 0; k < 5; k++)
         {
             var tb = k == 2 ? Ui.Text(17, null, true) : Ui.Text(k == 1 || k == 3 ? 13 : 12, Ui.Sub);
@@ -87,9 +92,10 @@ public sealed class PlayerWidget : GlassWindow
             tb.Margin = new Thickness(0, 3, 0, 3);
             if (k == 0 || k == 4) tb.Opacity = 0.55;
             _ly[k] = tb;
-            lines.Children.Add(tb);
+            _lyricsLines.Children.Add(tb);
         }
-        _lyricsBox.Children.Add(lines);
+        _lyricsBox.Children.Add(_lyricsLines);
+        OnStyled();
 
         // слева текущее время, справа общая длина (клик по ней переключает на "осталось")
         _tCur.MinWidth = 34;
@@ -234,7 +240,7 @@ public sealed class PlayerWidget : GlassWindow
         if (lines == null) { if (_lineIdx != -3) ShowNote(); return; }
 
         // номер последней строки, время которой уже наступило (чуть раньше, чтобы слова не опаздывали)
-        double t = pos + 0.25;
+        double t = pos + 0.25 + _lyShift;
         int idx = -1, lo = 0, hi = lines.Count - 1;
         while (lo <= hi)
         {
@@ -242,6 +248,7 @@ public sealed class PlayerWidget : GlassWindow
             if (lines[mid].Time <= t) { idx = mid; lo = mid + 1; } else hi = mid - 1;
         }
         if (idx == _lineIdx) return;
+        int prev = _lineIdx;
         _lineIdx = idx;
         for (int k = 0; k < 5; k++)
         {
@@ -250,6 +257,40 @@ public sealed class PlayerWidget : GlassWindow
             if (k == 2 && idx >= 0 && txt.Length == 0) txt = "♪";
             _ly[k].Text = txt;
         }
+        if (prev >= -1 && _lyAnim != "none") AnimateLine();   // не при первом показе и не после заметки
+    }
+
+    // Новая строка плавно выезжает снизу и проявляется.
+    void AnimateLine()
+    {
+        if (_lyAnim == "slide" && _lyricsLines?.RenderTransform is TranslateTransform tr)
+            tr.BeginAnimation(TranslateTransform.YProperty,
+                new DoubleAnimation(18, 0, TimeSpan.FromMilliseconds(380)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        _ly[2].BeginAnimation(UIElement.OpacityProperty,
+            new DoubleAnimation(0.2, 1, TimeSpan.FromMilliseconds(_lyAnim == "fade" ? 500 : 320)));
+    }
+
+    // Настройки текста песни из каталога: размер, цвет текущей строки, анимация, сдвиг по времени.
+    protected override void OnStyled()
+    {
+        if (_ly[2] == null) return;   // окно ещё собирается
+        int size = int.TryParse(GetData("ly_size", "1"), out var sz) ? Math.Clamp(sz, 0, 2) : 1;
+        double[] cur = { 15, 17, 20 }, near = { 12, 13, 15 }, far = { 11, 12, 13 };
+        _ly[2].FontSize = cur[size];
+        _ly[1].FontSize = near[size];
+        _ly[3].FontSize = near[size];
+        _ly[0].FontSize = far[size];
+        _ly[4].FontSize = far[size];
+        Brush fg = Brushes.White;
+        var hex = GetData("ly_color");
+        if (hex != "")
+        {
+            try { fg = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); } catch { }
+        }
+        _ly[2].Foreground = fg;
+        _lyAnim = GetData("ly_anim", "slide");
+        _lyShift = double.TryParse(GetData("ly_shift", "0"), NumberStyles.Float, CultureInfo.InvariantCulture, out var sh)
+            ? Math.Clamp(sh, -3, 3) : 0;
     }
 
     double Pos()

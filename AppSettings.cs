@@ -14,6 +14,7 @@ public class WidgetConfig
     public bool UseColor { get; set; }              // false = прозрачное стекло, true = цветное
     public string Color { get; set; } = "#7C9CFF";
     public double Strength { get; set; } = 0.35;    // насыщенность цвета, 0.1..0.8
+    public double Scale { get; set; } = 1.0;        // свой размер этого виджета (умножается на общий), 0.7..1.6
     public Dictionary<string, string> Data { get; set; } = new();   // свои данные виджета (заметки, задачи, дата)
 }
 
@@ -46,6 +47,8 @@ public class StylePreset
         new() { Name = "Стекло", Corner = 22, Blur = 6, Dark = false, Scale = 1.0, BorderWidth = 1, BorderAlpha = 0.44, Font = "Segoe UI" },
         new() { Name = "Графит", Corner = 14, Blur = 8, Dark = true, Scale = 1.0, BorderWidth = 1, BorderAlpha = 0.25, Font = "Bahnschrift" },
         new() { Name = "Мягкий", Corner = 36, Blur = 10, Dark = false, Scale = 1.1, BorderWidth = 0, BorderAlpha = 0.44, Font = "Calibri" },
+        new() { Name = "Неон", Corner = 28, Blur = 4, Dark = true, Scale = 1.0, BorderWidth = 2, BorderAlpha = 0.9, Font = "Bahnschrift" },
+        new() { Name = "Строгий", Corner = 6, Blur = 8, Dark = true, Scale = 0.9, BorderWidth = 1, BorderAlpha = 0.3, Font = "Consolas" },
     };
 }
 

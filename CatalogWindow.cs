@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -197,6 +199,47 @@ public sealed class CatalogWindow : Window
         Child = child
     };
 
+    // Ряд кнопок-вариантов, выбранная подсвечена.
+    static WrapPanel ChipGroup(string[] names, int selected, Action<int> pick)
+    {
+        var panel = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        var chips = new List<Border>();
+        void Mark(int sel)
+        {
+            for (int k = 0; k < chips.Count; k++)
+            {
+                chips[k].Background = k == sel ? ChipOn : ChipOff;
+                ((TextBlock)chips[k].Child).Foreground = k == sel ? ChipOnText : Brushes.White;
+            }
+        }
+        for (int i = 0; i < names.Length; i++)
+        {
+            int idx = i;
+            var chip = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 6, 12, 6),
+                Margin = new Thickness(0, 0, 8, 8),
+                Cursor = Cursors.Hand,
+                Child = T(names[i], 13, Brushes.White, true)
+            };
+            chip.MouseLeftButtonUp += (_, _) => { Mark(idx); pick(idx); };
+            chips.Add(chip);
+            panel.Children.Add(chip);
+        }
+        Mark(selected);
+        return panel;
+    }
+
+    // Подпись над элементом настройки.
+    static UIElement Labeled(string label, UIElement content)
+    {
+        var p = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+        p.Children.Add(T(label, 12, Muted));
+        p.Children.Add(content);
+        return p;
+    }
+
     // Строка "заголовок и пояснение слева, переключатель справа".
     static UIElement SwitchRow(string title, string? desc, bool on, Action<bool> changed)
     {
@@ -359,6 +402,71 @@ public sealed class CatalogWindow : Window
         searchRow.Children.Add(count);
         pageWidgets.Children.Add(searchRow);
 
+        // дополнительные настройки плеера: как выглядит текст песни
+        UIElement PlayerOptions(WidgetConfig cfg)
+        {
+            void Save(string key, string val)
+            {
+                cfg.Data[key] = val;
+                m.Restyle("player");
+                s.Save();
+            }
+            string Get(string key, string def) => cfg.Data.TryGetValue(key, out var v) ? v : def;
+
+            var box = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
+            box.Children.Add(T("Текст песни", 14, null, true));
+
+            int size = int.TryParse(Get("ly_size", "1"), out var sz) ? Math.Clamp(sz, 0, 2) : 1;
+            box.Children.Add(Labeled("Размер", ChipGroup(new[] { "Мелкий", "Обычный", "Крупный" }, size,
+                i => Save("ly_size", i.ToString()))));
+
+            var anims = new[] { "slide", "fade", "none" };
+            int ai = Math.Max(0, Array.IndexOf(anims, Get("ly_anim", "slide")));
+            box.Children.Add(Labeled("Анимация смены строки", ChipGroup(new[] { "Плавная", "Появление", "Нет" }, ai,
+                i => Save("ly_anim", anims[i]))));
+
+            // цвет текущей строки: белый или один из акцентных
+            var colorRow = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var rings = new List<(Border Ring, string Hex)>();
+            void MarkColor()
+            {
+                var curHex = Get("ly_color", "");
+                foreach (var r in rings)
+                    r.Ring.BorderBrush = string.Equals(r.Hex, curHex, StringComparison.OrdinalIgnoreCase) ? ChipOn : Brushes.Transparent;
+            }
+            foreach (var hex in new[] { "" }.Concat(Swatches))
+            {
+                var col = hex == "" ? Colors.White : (Color)ColorConverter.ConvertFromString(hex);
+                var ring = new Border
+                {
+                    Width = 28,
+                    Height = 28,
+                    CornerRadius = new CornerRadius(14),
+                    BorderThickness = new Thickness(2),
+                    BorderBrush = Brushes.Transparent,
+                    Margin = new Thickness(0, 0, 8, 8),
+                    Padding = new Thickness(2),
+                    Cursor = Cursors.Hand,
+                    ToolTip = hex == "" ? "Белый" : hex,
+                    Child = new Border { CornerRadius = new CornerRadius(11), Background = Br(col) }
+                };
+                var hx = hex;
+                ring.MouseLeftButtonUp += (_, _) => { Save("ly_color", hx); MarkColor(); };
+                rings.Add((ring, hex));
+                colorRow.Children.Add(ring);
+            }
+            MarkColor();
+            box.Children.Add(Labeled("Цвет текущей строки", colorRow));
+
+            double shift = double.TryParse(Get("ly_shift", "0"), NumberStyles.Float, CultureInfo.InvariantCulture, out var sh) ? sh : 0;
+            var shiftRow = SliderRow("Сдвиг по времени (если текст спешит или отстаёт)", -2, 2, shift, 0.1,
+                v => v.ToString("+0.0;-0.0;0.0") + " с",
+                v => { cfg.Data["ly_shift"] = v.ToString(CultureInfo.InvariantCulture); m.Restyle("player"); },
+                () => s.Save());
+            box.Children.Add(new Border { Margin = new Thickness(0, 6, 0, 0), Child = shiftRow });
+            return box;
+        }
+
         var cards = new List<(Border Card, string Text)>();
         int total = 0;
 
@@ -398,7 +506,7 @@ public sealed class CatalogWindow : Window
             var dot = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
             var chipRow = new StackPanel { Orientation = Orientation.Horizontal };
             chipRow.Children.Add(dot);
-            chipRow.Children.Add(T("Цвет", 12, Brushes.White, true));
+            chipRow.Children.Add(T("Настроить", 12, Brushes.White, true));
             var colorChip = new Border
             {
                 Background = ChipOff,
@@ -498,6 +606,15 @@ public sealed class CatalogWindow : Window
             panel.Children.Add(swatchRow);
             panel.Children.Add(T("Насыщенность цвета", 12, Muted));
             panel.Children.Add(strength);
+            panel.Children.Add(new Border
+            {
+                Margin = new Thickness(0, 14, 0, 0),
+                Child = SliderRow("Размер этого виджета", 0.7, 1.6, cfg.Scale <= 0 ? 1 : cfg.Scale, 0.05,
+                    v => Math.Round(v * 100) + "%",
+                    v => { cfg.Scale = v; m.Restyle(info.Id); },
+                    () => s.Save())
+            });
+            if (info.Id == "player") panel.Children.Add(PlayerOptions(cfg));
 
             colorChip.MouseLeftButtonUp += (_, _) =>
                 panel.Visibility = panel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;

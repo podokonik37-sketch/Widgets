@@ -158,8 +158,17 @@ public abstract class GlassWindow : Window
     // Применяет скругление и цвет из настроек. Можно вызывать в любой момент.
     public void ApplyStyle()
     {
+        ApplyStyleCore();
+        OnStyled();
+    }
+
+    // Виджет может подхватить свои настройки (например, плеер: размер и цвет текста песни).
+    protected virtual void OnStyled() { }
+
+    void ApplyStyleCore()
+    {
         // размер: окно и всё его содержимое растягиваются вместе
-        double k = Math.Clamp(Settings.Scale <= 0 ? 1 : Settings.Scale, 0.5, 2.5);
+        double k = Math.Clamp((Settings.Scale <= 0 ? 1 : Settings.Scale) * (Cfg.Scale <= 0 ? 1 : Cfg.Scale), 0.5, 3.0);
         bool resized = Math.Abs(Width - _baseW * k) > 0.5 || Math.Abs(Height - _baseH * k) > 0.5;
         Width = _baseW * k;
         Height = _baseH * k;
