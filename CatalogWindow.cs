@@ -467,6 +467,25 @@ public sealed class CatalogWindow : Window
             return box;
         }
 
+        // дополнительные настройки виджета "Фото": как часто менять фото
+        UIElement PhotoOptions(WidgetConfig cfg)
+        {
+            var values = new[] { 0, 15, 30, 60, 300 };
+            int cur = int.TryParse(cfg.Data.TryGetValue("photo_every", out var v) ? v : "60", out var sec) ? sec : 60;
+            int ci = Math.Max(0, Array.IndexOf(values, cur));
+            var box = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
+            box.Children.Add(T("Фото", 14, null, true));
+            box.Children.Add(Labeled("Менять фото (если их несколько)", ChipGroup(
+                new[] { "Не менять", "15 с", "30 с", "1 мин", "5 мин" }, ci,
+                i =>
+                {
+                    cfg.Data["photo_every"] = values[i].ToString();
+                    m.Restyle("photo");
+                    s.Save();
+                })));
+            return box;
+        }
+
         var cards = new List<(Border Card, string Text)>();
         int total = 0;
 
@@ -615,6 +634,7 @@ public sealed class CatalogWindow : Window
                     () => s.Save())
             });
             if (info.Id == "player") panel.Children.Add(PlayerOptions(cfg));
+            if (info.Id == "photo") panel.Children.Add(PhotoOptions(cfg));
 
             colorChip.MouseLeftButtonUp += (_, _) =>
                 panel.Visibility = panel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;

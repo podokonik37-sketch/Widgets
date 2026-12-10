@@ -57,9 +57,11 @@ static class Palette
             return null;
         }
     }
-    // Самый "цветной" оттенок картинки. Серые и почти чёрные пиксели не считаются; если картинка серая, берём средний цвет.
-    public static Color? Dominant(BitmapSource src)
+    // Главные цвета картинки: до n самых заметных оттенков (серые и почти чёрные пиксели не считаются).
+    // Если картинка серая, возвращает один средний цвет.
+    public static List<Color> Dominants(BitmapSource src, int n)
     {
+        var res = new List<Color>();
         try
         {
             var fc = new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
@@ -72,12 +74,12 @@ static class Palette
             var gs = new double[12];
             var bs = new double[12];
             double tr = 0, tg = 0, tb = 0;
-            int n = 0;
+            int cnt = 0;
             for (int i = 0; i < px.Length; i += 4)
             {
                 if (px[i + 3] < 128) continue;
                 byte b = px[i], g = px[i + 1], r = px[i + 2];
-                tr += r; tg += g; tb += b; n++;
+                tr += r; tg += g; tb += b; cnt++;
                 double rf = r / 255.0, gf = g / 255.0, bf = b / 255.0;
                 double max = Math.Max(rf, Math.Max(gf, bf)), min = Math.Min(rf, Math.Min(gf, bf));
                 double d = max - min;
@@ -89,17 +91,31 @@ static class Palette
                 int bin = (int)(hue / 30) % 12;
                 ws[bin] += wgt; rs[bin] += r * wgt; gs[bin] += g * wgt; bs[bin] += b * wgt;
             }
-            if (n == 0) return null;
-            int best = 0;
-            for (int k = 1; k < 12; k++) if (ws[k] > ws[best]) best = k;
-            if (ws[best] < 1.0) return Color.FromRgb((byte)(tr / n), (byte)(tg / n), (byte)(tb / n));
-            return Color.FromRgb((byte)(rs[best] / ws[best]), (byte)(gs[best] / ws[best]), (byte)(bs[best] / ws[best]));
+            if (cnt == 0) return res;
+            var order = Enumerable.Range(0, 12).OrderByDescending(k => ws[k]).ToList();
+            double top = ws[order[0]];
+            if (top < 1.0)
+            {
+                res.Add(Color.FromRgb((byte)(tr / cnt), (byte)(tg / cnt), (byte)(tb / cnt)));
+                return res;
+            }
+            foreach (var k in order)
+            {
+                if (res.Count >= n || ws[k] < 1.0 || ws[k] < top * 0.25) break;
+                res.Add(Color.FromRgb((byte)(rs[k] / ws[k]), (byte)(gs[k] / ws[k]), (byte)(bs[k] / ws[k])));
+            }
         }
         catch (Exception ex)
         {
-            Log.Once("главный цвет картинки: " + ex.Message);
-            return null;
+            Log.Once("главные цвета картинки: " + ex.Message);
         }
+        return res;
+    }
+
+    public static Color? Dominant(BitmapSource src)
+    {
+        var l = Dominants(src, 1);
+        return l.Count > 0 ? l[0] : null;
     }
 }
 
@@ -114,7 +130,7 @@ static class Photos
     static readonly string Dir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Widgets", "photos");
 
-    static readonly Dictionary<long, Color> Known = new();   // уже посчитанные главные цвета фото
+    static readonly Dictionary<long, List<Color>> Known = new();   // уже посчитанные главные цвета фото
 
     static string Str(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
@@ -187,16 +203,22 @@ static class Photos
 
     static string Resize(string large, int width) => large.Replace("/960px-", "/" + width + "px-");
 
-    // Ищет фото по тону цвета, считает цвет у каждого и возвращает 12 самых близких к нужному.
-    public static async Task<List<Candidate>> Search(Color target)
+    // Ищет фото под один или несколько цветов, считает у каждого фото главные цвета и возвращает 12 лучших.
+    // all = false: фото должно быть близко хотя бы к одному из цветов; true: сразу ко всем (строже).
+    public static async Task<List<Candidate>> Search(IReadOnlyList<Color> targets, bool all)
     {
         var found = new List<(long Id, string Large, string Credit)>();
-        foreach (var word in WordsFor(target).OrderBy(_ => Random.Shared.Next()).Take(3))
+        if (targets.Count == 0) return new List<Candidate>();
+
+        // по слову для каждого цвета, плюс ещё одно запасное
+        var words = new List<string>();
+        foreach (var t in targets) words.Add(WordsFor(t).OrderBy(_ => Random.Shared.Next()).First());
+        words.Add(WordsFor(targets[0]).OrderBy(_ => Random.Shared.Next()).Last());
+        foreach (var word in words.Distinct().Take(4))
         {
             string q = "incategory:\"Featured pictures on Wikimedia Commons\" " + word + " filemime:image/jpeg";
             int added = await Query(q, Random.Shared.Next(0, 3) * 20, found);
             if (added == 0) await Query(q, 0, found);
-            if (found.Count >= 24) break;
         }
 
         var gate = new SemaphoreSlim(6);
@@ -207,8 +229,8 @@ static class Photos
             try
             {
                 var bytes = await Net.GetBytes(Resize(it.Large, 120));
-                var col = Palette.Dominant(Decode(bytes, 120));
-                if (col != null) lock (Known) Known[it.Id] = col.Value;
+                var cols = Palette.Dominants(Decode(bytes, 120), 3);
+                if (cols.Count > 0) lock (Known) Known[it.Id] = cols;
             }
             catch (Exception ex) { Log.Once("фото (цвет): " + ex.Message); }
             finally { gate.Release(); }
@@ -218,7 +240,12 @@ static class Photos
         var ranked = new List<(long Id, string Large, string Credit, double D)>();
         lock (Known)
             foreach (var it in found)
-                if (Known.TryGetValue(it.Id, out var c)) ranked.Add((it.Id, it.Large, it.Credit, Dist(c, target)));
+            {
+                if (!Known.TryGetValue(it.Id, out var pc)) continue;
+                // для каждого нужного цвета: насколько близок ближайший из цветов фото
+                var per = targets.Select(t => pc.Min(c => Dist(c, t))).ToList();
+                ranked.Add((it.Id, it.Large, it.Credit, all ? per.Sum() : per.Min()));
+            }
         return ranked.OrderBy(x => x.D).Take(12)
             .Select(x => new Candidate(x.Id, Resize(x.Large, 330), x.Large, x.Credit))
             .ToList();
@@ -249,13 +276,14 @@ static class Photos
         return path;
     }
 
-    // Хранит последние 30 фото, остальные удаляет, чтобы папка не росла.
-    public static void Cleanup(string keep)
+    // Хранит последние 30 скачанных фото и всё, что сейчас лежит в виджете; остальные удаляет, чтобы папка не росла.
+    public static void Cleanup(IEnumerable<string> keep)
     {
         try
         {
+            var keepSet = new HashSet<string>(keep, StringComparer.OrdinalIgnoreCase);
             foreach (var f in new DirectoryInfo(Dir).GetFiles("*.jpg").OrderByDescending(f => f.LastWriteTime).Skip(30))
-                if (!string.Equals(f.FullName, keep, StringComparison.OrdinalIgnoreCase)) f.Delete();
+                if (!keepSet.Contains(f.FullName)) f.Delete();
         }
         catch { }
     }
